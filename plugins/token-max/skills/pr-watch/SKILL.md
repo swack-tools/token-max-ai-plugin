@@ -3,7 +3,7 @@ name: pr-watch
 description: Watch GitHub CI, Codex App feedback and review threads until evidence changes without repeatedly prompting the model.
 ---
 
-Run `prkit` examples with `python3 <plugin>/prkit_cli.py`. Resolve <plugin> two levels above this SKILL.md directory after following symlinks. Keep the working directory. Confirm the GitHub host and account before remote reads.
+For opt-in comparisons use `~/.local/bin/tm-prkit` if explicitly configured. Otherwise run `prkit` examples with `python3 <plugin>/prkit_cli.py`. Resolve <plugin> two levels above this SKILL.md directory after following symlinks. Keep the working directory. Confirm the GitHub host and account before remote reads.
 
 For authorized ongoing monitoring check `prkit show REPO PR` first. Reuse an active observer. Obtain a baseline with `prkit refresh REPO PR` if needed. Use `prkit watch REPO PR --actor SESSION_ID --version VERSION --seconds 300` as one long-running process, with the remaining authorized window. The watcher polls read-only with backoff and exits on change or closure. Avoid wrapping it in another poller.
 

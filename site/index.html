@@ -5,7 +5,7 @@
 <meta name="description" content="Audit token use in chat and coordinate GitHub pull requests with Codex, Claude Code and Antigravity.">
 <meta name="theme-color" content="#f6f5f1">
 <meta property="og:title" content="Token Max — Evidence before optimization">
-<meta property="og:description" content="A report-only audit plus six skills for logs, reviews, CI and handoffs.">
+<meta property="og:description" content="Token Focus, PR Kit, a report-only audit and an optional macOS menu bar meter.">
 <meta property="og:type" content="website"><meta property="og:url" content="https://token-max.swacktech.com/">
 <link rel="canonical" href="https://token-max.swacktech.com/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css">
@@ -15,6 +15,7 @@
 <header class="masthead"><a class="brand" href="#overview" aria-label="Token Max home"><span class="mark" aria-hidden="true">t−</span>token max<small>/ docs</small></a><a class="repository" href="https://github.com/swack-tools/token-max-ai-plugin">View on GitHub ↗</a></header>
 <div class="layout"><aside class="sidebar"><nav aria-label="Documentation"><p class="nav-label">The guide</p><a href="#overview">Overview</a>
 <a href="#install-and-run">Install in your app</a>
+<a href="#token-focus">Token Focus</a>
 <a href="#pr-kit">PR Kit</a>
 <a href="#what-you-get">What you get</a>
 <a href="#fix-prompts">Copyable fix prompts</a>
@@ -29,7 +30,7 @@
 <a href="#development-and-removal">Development and removal</a>
 <a href="#troubleshooting">Troubleshooting</a>
 <a href="#hosting">Website &amp; GitHub Pages</a></nav><div class="sidebar-note"><span class="status-dot" aria-hidden="true"></span>Local evidence collection<br>No API key required</div></aside>
-<main id="main"><section class="intro" id="overview"><p class="eyebrow">TOKEN MAX 0.5.0 · TOKEN AUDIT + PR KIT</p><h1>Evidence before<br><em>optimization.</em></h1><p class="lede">Understand where your tokens go.<br>Coordinate reviews across sessions.</p><p>Review your session and available project to find <strong>evidence-backed ways to use fewer tokens</strong>. The audit checks instruction bloat, repeated exploration, large tool outputs, long files/functions, plugins/MCP, and model-routing rules. It returns a report in chat with concrete proposals and validation steps.</p>
+<main id="main"><section class="intro" id="overview"><p class="eyebrow">TOKEN MAX 0.6.0 · AUDIT + FOCUS + PR KIT</p><h1>Evidence before<br><em>optimization.</em></h1><p class="lede">Track usage in your Mac menu bar.<br>Coordinate reviews across sessions.</p><p>Review your session and available project to find <strong>evidence-backed ways to use fewer tokens</strong>. The audit checks instruction bloat, repeated exploration, large tool outputs, long files/functions, plugins/MCP, and model-routing rules. It returns a report in chat with concrete proposals and validation steps.</p>
 <p>It does not equate “smaller file,” “cheaper model,” or “more plugins” with proven savings. Actual usage comes from session counters. Recommendations are labeled measured, estimated, or hypothesis.</p>
 <p>Working across branches? <a href="#pr-kit">PR Kit</a> lets sessions share one view of checks, feedback, and ownership while independent work continues.</p>
 <p><strong>No runtime hooks are installed.</strong> See the <a href="review.html">implementation review, reproducible benchmark and research</a> for measured reductions, added overhead and the limits of quality claims.</p>
@@ -37,9 +38,9 @@
 <div class="principles"><div><span class="tag measured">Measured</span><p>What the log or file actually records.</p></div><div><span class="tag estimated">Estimated</span><p>A calculation with explicit assumptions.</p></div><div><span class="tag hypothesis">Hypothesis</span><p>A proposed change that needs a test.</p></div></div></section>
 <section id="install-and-run"><h2><span class="section-number">01</span>Install in your app</h2>
 <p>The default audit needs no terminal, Python installation or API key. This repository is a custom marketplace, not an official-directory listing.</p>
-<p><a href="https://github.com/swack-tools/token-max-ai-plugin/releases/tag/v0.5.0">Release 0.5.0</a> includes separate Claude and Codex archives with SHA256SUMS. The site ZIP contains the complete plugin from the deployed branch.</p>
+<p><a href="https://github.com/swack-tools/token-max-ai-plugin/releases/tag/v0.5.0">Previous release 0.5.0</a> includes separate Claude and Codex archives with SHA256SUMS. The site ZIP contains the complete plugin from the deployed branch.</p>
 <h3>Claude Desktop</h3>
-<p>Open <strong>Customize → Plugins → Add → Add marketplace</strong>, choose a repository, and enter <code>swack-tools/token-max-ai-plugin</code>. Install <strong>token-max</strong>. Alternatively, <a href="https://github.com/swack-tools/token-max-ai-plugin/releases/download/v0.5.0/token-max-claude.zip">download the Claude ZIP</a> and use the app's custom-plugin upload option. Availability depends on your account and organization policy.</p>
+<p>Open <strong>Customize → Plugins → Add → Add marketplace</strong>, choose a repository, and enter <code>swack-tools/token-max-ai-plugin</code>. Install <strong>token-max</strong>. Alternatively, <a href="https://github.com/swack-tools/token-max-ai-plugin/releases/download/v0.5.0/token-max-claude.zip">download the older 0.5.0 Claude ZIP</a> and use the app's custom-plugin upload option. Availability depends on your account and organization policy.</p>
 <h3>Claude Code, including the desktop Code tab</h3>
 <p>Run these slash commands inside your conversation:</p>
 <pre><code>/plugin marketplace add swack-tools/token-max-ai-plugin
@@ -61,6 +62,21 @@
 <pre><code>codex plugin marketplace add https://github.com/swack-tools/token-max-ai-plugin.git --ref main</code></pre>
 <p>This registers the source. Use the desktop Plugins UI to install and test it in the ChatGPT desktop app.</p>
 <p>Official references: <a href="https://developers.openai.com/plugins/build/plugins">OpenAI plugin packaging and marketplaces</a>, <a href="https://developers.openai.com/plugins/build/plugins">Codex CLI marketplace commands</a>, <a href="https://code.claude.com/docs/en/plugin-marketplaces">Claude marketplaces</a>, and <a href="https://support.claude.com/en/articles/13837440-use-plugins-in-claude">Claude Desktop plugin installation</a>.</p>
+</section>
+<section id="token-focus"><p class="eyebrow">ONE SKILL · THREE CLIENTS</p>
+<h2>Token Focus and the macOS menu bar</h2>
+<p>Try <code>$token-focus Find references to setup in this project.</code> Across Codex, Claude Code and Antigravity, rank files by literal matches, read around a symbol or resume from a section of handoff notes. Text tools work without tracking using Python 3.10+ and ripgrep. Narrow inputs over 1 MiB.</p>
+<h3>Start the optional meter</h3>
+<p>Download the <a href="token-max.zip">current plugin ZIP</a> and unpack it. From the folder containing <code>meter</code>, use macOS 14+, Swift 6 command line tools, ripgrep and Python 3.12+ with venv and pip. Prepare downloads the tokenizer and builds the Swift app locally. Start enables two login agents. The collector scans incrementally every minute without notifications.</p>
+<pre><code>python3 meter/setup_meter.py prepare
+python3 meter/setup_meter.py start
+~/.local/bin/tm-focus search setup .
+~/.local/bin/tm-focus read meter/README.md --match Setup
+~/.local/bin/tm-focus status</code></pre>
+<h3>Read the two percentages</h3>
+<p>Click the hourly figure to explore 1h, 24h or all-time totals by client, model and tool. Use <code>tm-focus</code> and <code>tm-prkit</code> for measured calls. Tool reductions compare full and emitted text with the same tokenizer. Repeated Focus excerpts share a baseline for 15 minutes. Negative values mean extra output.</p>
+<p>The session estimate divides attributable reductions by observed input and output plus those reductions. It assumes each full result would have entered context once. Cache reads count once. Unmatched calls, missing logs and differences between tokenizers limit accuracy. Cache drops and large requests receive no savings credit. Billing can differ.</p>
+<p>Counts and hashed identifiers stay local. Run <code>python3 meter/setup_meter.py stop</code> to remove both login agents. Explicit helper calls can still record comparisons. See the <a href="https://github.com/swack-tools/token-max-ai-plugin/blob/main/plugins/token-max/meter/README.md">meter guide</a> for coverage, storage and removal.</p>
 </section>
 <section id="pr-kit"><p class="eyebrow">SIX WORKFLOW SKILLS</p>
 <h2>One PR, one observer</h2>
@@ -231,7 +247,7 @@ Report changes, validation and remaining uncertainty.</code></pre>
 <p>The included <code class="notranslate">.gitignore</code> covers local evidence. If using this skill elsewhere, add <code class="notranslate">.token-audit/</code> to that project's ignore rules or choose an output directory outside the repository. Never commit raw session logs or credentials.</p>
 </section>
 <section id="development-and-removal"><h2><span class="section-number">09</span>Maintenance and removal</h2>
-<p>Uninstall or disable <strong>token-max</strong> through your app's plugin manager. For Antigravity, run <code>python3 plugins/token-max/antigravity.py --remove</code> from the original checkout. Reports and local PR Kit state persist after removal. If you used the old symlink installer, remove only that verified Token Max link before installing the marketplace version to avoid duplicate discovery.</p>
+<p>Uninstall or disable <strong>token-max</strong> through your app's plugin manager. For Antigravity, run <code>python3 plugins/token-max/antigravity.py --remove</code> from the original checkout. Reports and local PR Kit state persist after removal. Stop and remove the <a href="#token-focus">optional meter</a> separately. If you used the old symlink installer, remove only that verified Token Max link before installing the marketplace version to avoid duplicate discovery.</p>
 <details><summary>Maintainer commands (not needed by plugin users)</summary>
 <pre><code>python3 -m pip install -r requirements-catalog.txt tiktoken==0.14.0
 python3 scripts/check_catalog_info.py

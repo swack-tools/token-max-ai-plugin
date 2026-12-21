@@ -1,6 +1,6 @@
 # Token Max
 
-Token Max pairs a **report-only token audit** with **PR Kit**, six skills for reading long logs and coordinating GitHub pull requests across sessions. The default audit runs in chat without terminal setup. PR Kit uses a local Python helper.
+Token Max pairs a **report-only token audit** with **PR Kit**, six skills for reading long logs and coordinating GitHub pull requests across sessions. The default audit runs in chat without terminal setup. PR Kit uses a local Python helper. **Token Focus** narrows searches, reads and handoffs. An optional Swift menu bar app shows local usage and output reductions.
 
 ## Install
 
@@ -38,7 +38,7 @@ Token Max pairs a **report-only token audit** with **PR Kit**, six skills for re
   and test the plugin when working in the ChatGPT desktop app.
 
 - **Antigravity** on macOS or Linux — from a stable checkout, run
-  `python3 plugins/token-max/antigravity.py` to link all seven skills under
+  `python3 plugins/token-max/antigravity.py` to link all eight skills under
   `~/.gemini/config/skills`. Restart the client. Run the same command with
   `--remove` before moving the checkout. Existing unrelated skills are preserved.
   If a name conflicts, keep your current installation or resolve the overlap first.
@@ -65,16 +65,39 @@ This repository supplies a custom marketplace; it is not an official-directory
 listing. Maintainer tests and packaging instructions are on the website.
 
 
-## Benchmarks for 0.5.0
+## Token Focus and the macOS menu bar
+
+Try `$token-focus Find references to setup in this project.` The skill works across repositories in Codex, Claude Code and Antigravity. Without tracking, run `python3 plugins/token-max/skills/token-focus/scripts/focus.py search setup .` from this checkout. Use Python 3.10+ and ripgrep. Search returns ranked file counts. Read and handoff extract numbered lines from a file or existing notes. Follow cursors or inspect the source for full coverage. Text inputs and search results are limited to 1 MiB.
+
+The [optional meter](plugins/token-max/meter/README.md) needs macOS 14+, Swift 6 command line tools and Python 3.12+ with venv and pip. From this checkout run
+
+```sh
+python3 plugins/token-max/meter/setup_meter.py prepare
+python3 plugins/token-max/meter/setup_meter.py start
+~/.local/bin/tm-focus search setup .
+~/.local/bin/tm-focus read README.md --match Benchmarks
+~/.local/bin/tm-focus handoff README.md --start 1 --end 8
+~/.local/bin/tm-focus status
+```
+
+Prepare downloads the tokenizer and builds locally. Start enables two login agents for the app and a silent incremental scan every minute. No notifications. To stop both run `python3 plugins/token-max/meter/setup_meter.py stop`. Explicit helper calls can still record comparisons. See the meter guide for removal, storage and coverage.
+
+For automatic use, add this to your global agent instructions if desired.
+
+> Use token-focus for broad searches, excerpts and handoffs. Prefer ~/.local/bin/tm-focus and ~/.local/bin/tm-prkit when installed. Check status only at large task boundaries. Verify full coverage when necessary.
+
+Click the hourly estimate for 1h, 24h or all-time usage by harness and model. Tool reductions compare full text with emitted output using o200k. Repeat reads of identical content within a 15-minute Focus group pay only additional output. The session estimate divides attributed reductions by logged input and output plus those reductions, assuming full text would have entered context once. Cached reads count once. Missing logs and attribution limit coverage. Cache drops and large requests are diagnostics only. Neither percentage predicts your bill.
+
+## Benchmarks for 0.6.0
 
 The [collector](https://token-max.swacktech.com/review.html#benchmark) preserves
 a short error reference in all four synthetic logs. The [PR Kit benchmark](https://token-max.swacktech.com/review.html#pr-kit-benchmark)
 counts the skill and two replies for a known error. On the 2,001-line fixture
-that takes 334 text tokens versus 14,006 for one full read. On one line the
-same procedure takes 341 versus 6. These counts exclude model reasoning and
+that takes 354 text tokens versus 14,006 for one full read. On one line the
+same procedure takes 361 versus 6. These counts exclude model reasoning and
 tool framing. Whole-task cost and quality remain unmeasured.
 
-The [anonymized session replay](https://token-max.swacktech.com/review.html#session-replay)
+The historical 0.5.0 [anonymized session replay](https://token-max.swacktech.com/review.html#session-replay)
 models paging for 52,596 recorded PR workflow replies. It shows how savings
 depend on how often the first page is enough, including the overhead when
 readers need every page.

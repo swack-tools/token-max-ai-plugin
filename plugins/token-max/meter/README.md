@@ -1,0 +1,55 @@
+# Token Max menu bar
+
+This optional local app works with Codex, Claude Code and Antigravity. The plugin never starts it automatically. No notification permission or banners are used.
+
+## Setup
+
+Use macOS 14+ with Swift 6 command line tools, Python 3.12+ with venv and pip, and ripgrep on PATH. From the unpacked plugin root run these commands using your Python 3.12+ interpreter.
+
+```sh
+python3 meter/setup_meter.py prepare
+python3 meter/setup_meter.py start
+~/.local/bin/tm-focus status
+```
+
+Prepare creates a private copy at ~/.local/share/token-max-meter, downloads tiktoken 0.14.0 and its o200k_base encoding once, builds and ad hoc signs ~/Applications/Token Max.app locally, and creates three commands under ~/.local/bin. It refuses existing destinations. Review any partial installation before moving it aside for a retry. Start enables two per-user login agents for the viewer and one low-priority incremental scan per minute. Allow a minute for the first update. Quit exits only the viewer.
+
+Use tm-focus for excerpts, literal search and handoff notes. Use tm-prkit instead of prkit for measured PR Kit commands. Confirm GitHub account and host before GitHub reads. Use token-meter --minutes 60 for a terminal report. Ordinary tool calls bypass comparisons.
+
+## Stop and removal
+
+Run `python3 meter/setup_meter.py stop` from the same unpacked plugin root. This removes the two login agents. Explicit helper calls can still record comparisons. To uninstall, move the installed tm-focus, tm-prkit and token-meter commands, app and private directory to Trash after checking their paths. Moving the private directory also removes access to your measurement history. Keep a private backup if needed. Remove any instruction lines you added.
+
+## Interpretation
+- Codex uses changes in cumulative usage in active JSONL session logs. Claude uses assistant message IDs across the standard and metered project trees. Both start with the previous 15 minutes. Antigravity starts at installation, using new generation metadata in local conversation databases, timed at discovery. Its local protobuf format can change. Compressed archives, remote work and unlogged usage are outside coverage.
+- Input includes cache reads, counted once. Claude and Antigravity add cache writes and reads to reported fresh inputs. Reasoning is included in output when reported there. Cross-client totals mix tokenizers. PR phase rows are heuristic subsets tagged from nearby tool activity, can miss work or tag unrelated text, and should never be added to client totals.
+- For read, the comparator is selected text before numbering. Each offset-zero read starts a comparison. Continuations count against the reduction at their actual time. Short windows can split a chain. Negative differences are retained. For paginated reads of at least 3,000 source tokens, the report counts 15-minute observation windows that ended in the requested period without another page. Handles are grouped by session ID when available, otherwise by content. No follow-up does not prove the task succeeded.
+- Comparisons exclude known-unchanged responses, section-only requests, unmatched pages, oversized or pathological text, watches with 256+ snapshots, failed measurements, and commands bypassing the wrapper. They exclude instructions, framing, client truncation, retries outside PR Kit, and downstream context reuse. No fixed 50% assumption. To establish causal cost savings would require comparable runs with and without compaction and equivalent outcomes.
+- The private counts.db stores counters, labels, timestamps, hashed identifiers and cursors locally until removed. The meter saves no commands, prompts, filenames or tool bodies. Existing client logs and PR Kit storage retain their own policies. Run `.venv/bin/python test_meter.py` here for isolated tests.
+
+## Token Max menu bar app
+
+
+The tool output percentage is 100 × (sum of full tokens − sum emitted) / sum of full tokens. Negative numbers mean additional output. A dash indicates no denominator. A warning means the last scan was over three minutes ago. A comparison is one measured invocation, which can contain multiple polls.
+
+Harness and model labels use session identifiers, model information from local logs, and, where possible, matching hashed tool replies. The meter keeps model identifiers, hashed session IDs and output digests, never the replies themselves. Unattributed comparisons still contribute to the overall result. A missing model means no matching prior model context was recorded. Antigravity can expose numeric model IDs. Group usage counts include all recorded activity in the interval, while savings cover only paired output comparisons.
+
+
+### All sessions estimate
+
+The hourly estimate shows the contribution of compact tool output to total tracked token usage. The denominator includes every logged input and output token in the window, including cache reads once. Let D be the sum of full minus emitted tokens for comparisons linked to a harness with observed usage in the window. The estimate is 100 × D / (observed tokens + D). Unattributed comparisons remain in the tool figure. Model rows apply the same calculation within a harness and model.
+
+This assumes the full output would have entered context once in place of each compact response. No adjustment is made for downstream context reuse, output truncation, tokenizer differences, or changes in agent behavior. A harness match does not prove model consumption. It does not measure billing savings or the effect of other optimizations. A dash means insufficient data.
+
+### Token focus
+
+Use ~/.local/bin/tm-focus in any repo. The shared token-focus skill explains search, read, handoff and status. Only commands actually using the wrapper generate comparisons. No shell interception, additional agent, model request, remote tokenizer or session replay is required. The existing incremental collector also watches for context and cache signals.
+
+- Targeted reads and handoffs compare the whole provided UTF-8 file with the numbered JSON excerpt. Handoffs measure existing notes only. The cost of writing notes and effects of starting a new thread are unknown.
+- Scoped searches compare the complete matching ripgrep lines including filename and line number with ranked file counts. Oversized searches fail with advice to narrow scope. A search that returns no matches has no full-output baseline.
+- Each tool compares offline o200k tokens. For 15 minutes after the first measured baseline, identical content in the same session is charged for further output only. Without a session ID the fallback grouping uses the harness or a shared unknown bucket. A time window can split a chain. Changed content can start a new baseline. These comparisons measure output size only. A narrower alternative might already have been used.
+- Fresh input excludes cache reads and includes reported writes. A cache drop is a request with ≥20k input and zero reported cache reads following a cache hit in the same log. Model switches and gaps of 15 minutes or more are clues and can overlap. Antigravity discovery times cannot establish gaps. Branches, concurrent activity and missing fields can distort these signals. Detection begins after installation with the first observed pair. Large requests are those with ≥100k input. Cache hits and context signals add no savings to the numerator.
+- Use status sparingly for hourly totals across local sessions. Prefer a stable instruction prefix and related work in the same session. Preserve state in a concise handoff at task boundaries when context is large. Never force a reset or generate traffic to keep caches warm.
+
+The collector runs silently. Only the menu bar and explicit CLI reports display usage.
+PR Kit compares normalized full PR snapshots with emitted JSON, including individual watch polls. Its read comparator uses selected text before numbering. Continuation pages count against the reduction. The hourly menu bar always uses the last hour, even when the dropdown shows 24h or All. Click Guide for these notes.

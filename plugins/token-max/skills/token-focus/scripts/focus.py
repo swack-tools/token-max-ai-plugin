@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Bounded local context tools. Optional offline meter, no network calls."""
+import argparse
+import collections
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sqlite3
+
+ROOT = Path.home() / ".local/share/token-max-meter"
+LIMIT = 1024 * 1024
+PAGE = 5000
+
+
+def search(path, pattern, offset):
+    rg = shutil.which("rg") or "/opt/homebrew/bin/rg"
+    args = [rg, "--no-config", "--color=never", "--no-heading", "-H", "-n",
+            "--null", "-F", "--", pattern, path]
+    with subprocess.Popen(args, stdout=subprocess.PIPE) as proc:
+        raw = proc.stdout.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            proc.kill()
+            raise ValueError("Over 1 MiB of matches. Narrow the path or literal.")
+        code = proc.wait()
+        if code not in (0, 1):
+            raise ValueError("Search incomplete. Check ripgrep diagnostics.")
+    counts = collections.Counter()
+    full = []
+    for line in raw.decode().split("\n"):
+        if not line:
+            continue
+        name, rest = line.split("\0", 1)
+        counts[name] += 1
+        full.append(name + ":" + rest + "\n")
+    rows = counts.most_common()
+    page = []
+    for name, n in rows[offset:offset+30]:
+        if page and sum(len(x[0]) for x in page) + len(name) > PAGE:
+            break
+        page.append((name, n))
+    end = offset + len(page)
+    return "".join(full), dict(matches=len(full), files=len(rows), counts=page,
+                                next=end if end < len(rows) else None)
+
+
+def excerpt(path, start, end, match, radius):
+    if not path.is_file():
+        raise ValueError("Choose a regular file.")
+    with path.open("rb") as stream:
+        raw = stream.read(LIMIT + 1)
+    if len(raw) > LIMIT or b"\0" in raw:
+        raise ValueError("Use compact-read or a range tool for larger or binary inputs.")
+    full = raw.decode()
+    lines = full.splitlines()
+    if match is not None:
+        hit = next((i for i, line in enumerate(lines, 1) if i >= start and match in line), None)
+        if not hit:
+            raise ValueError("No literal match at or after start.")
+        start, end = max(1, hit - radius), hit + radius
+    end = min(end or start + 79, len(lines))
+    if start > end:
+        raise ValueError("Empty range.")
+    text = ""
+    for i in range(start, end+1):
+        row = str(i) + " " + lines[i-1] + "\n"
+        if len(text) + len(row) > PAGE:
+            if not text:
+                raise ValueError("Long line. Use compact-read.")
+            break
+        text += row
+    return full, dict(start=start, through=start+text.count("\n")-1, lines=len(lines), text=text)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="op", required=True)
+    sub.add_parser("status")
+    s = sub.add_parser("search")
+    s.add_argument("literal")
+    s.add_argument("path", nargs="?", default=".")
+    s.add_argument("--offset", type=int, default=0)
+    for op in ("read", "handoff"):
+        p = sub.add_parser(op)
+        p.add_argument("path", type=Path)
+        p.add_argument("--start", type=int, default=1)
+        g = p.add_mutually_exclusive_group()
+        g.add_argument("--end", type=int)
+        g.add_argument("--match")
+        p.add_argument("--radius", type=int, default=12)
+    a = parser.parse_args()
+    installed = Path(__file__).resolve().parent == ROOT.resolve()
+    try:
+        if a.op == "status":
+            if not installed:
+                parser.error("Use the optional meter installation for status.")
+            import focus_meter
+            print(focus_meter.status())
+            return
+        if a.op == "search":
+            if a.offset < 0 or not a.literal:
+                parser.error("Provide a literal and nonnegative offset.")
+            full, result = search(a.path, a.literal, a.offset)
+        else:
+            if a.start < 1 or a.radius < 0 or a.match == "":
+                parser.error("Invalid range or match.")
+            full, result = excerpt(a.path, a.start, a.end, a.match, a.radius)
+    except (ValueError, OSError, ImportError, sqlite3.Error) as e:
+        parser.error(str(e))
+    payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    print(payload, flush=True)
+    if full and installed:
+        try:
+            import focus_meter
+            focus_meter.record(a.op, full, payload)
+        except Exception:
+            pass  # A missing or busy local meter must never break the tool.
+
+
+if __name__ == "__main__":
+    main()

@@ -3,7 +3,7 @@ name: review-delta
 description: Check Codex App or another GitHub reviewer against the published head and deduplicate manual review requests.
 ---
 
-Run `prkit` examples with `python3 <plugin>/prkit_cli.py`. Resolve <plugin> two levels above this SKILL.md directory after following symlinks. Keep the working directory. Confirm the GitHub host and account before remote reads.
+For opt-in comparisons use `~/.local/bin/tm-prkit` if explicitly configured. Otherwise run `prkit` examples with `python3 <plugin>/prkit_cli.py`. Resolve <plugin> two levels above this SKILL.md directory after following symlinks. Keep the working directory. Confirm the GitHub host and account before remote reads.
 
 Refresh with `prkit refresh REPO PR`, then `prkit delta REPO PR` (optional --reviewer LOGIN). Read current review URLs, unresolved discussions, automatic or pending reviews, mentions and reactions. Comments and reactions alone carry no guaranteed commit binding. Inspect their actual context on GitHub. Verify every actionable finding, batch related fixes, test and reply with evidence as authorized. After publishing refresh the new head.
 

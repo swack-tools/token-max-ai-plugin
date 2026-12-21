@@ -59,7 +59,7 @@ class DistributionTests(unittest.TestCase):
 
             invoke(ROOT / "scripts/package_release.py", home)
             names = {"compact-read", "pr-state", "pr-watch", "review-delta",
-                     "merge-coordinator", "session-handoff", "token-audit"}
+                     "merge-coordinator", "session-handoff", "token-audit", "token-focus"}
             links = home / ".gemini/config/skills"
             for client in ("claude", "codex"):
                 with zipfile.ZipFile(home / f"token-max-{client}.zip") as archive:

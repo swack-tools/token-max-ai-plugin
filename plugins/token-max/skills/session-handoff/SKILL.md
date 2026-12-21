@@ -3,7 +3,7 @@ name: session-handoff
 description: Checkpoint or transfer PR work between coding sessions without replaying transcripts.
 ---
 
-Run `prkit` examples with `python3 <plugin>/prkit_cli.py`. Resolve <plugin> two levels above this SKILL.md directory after following symlinks. Keep the working directory. Confirm the GitHub host and account before remote reads.
+For opt-in comparisons use `~/.local/bin/tm-prkit` if explicitly configured. Otherwise run `prkit` examples with `python3 <plugin>/prkit_cli.py`. Resolve <plugin> two levels above this SKILL.md directory after following symlinks. Keep the working directory. Confirm the GitHub host and account before remote reads.
 
 Run `prkit show REPO PR` and verify ownership. The recorded owner runs `prkit handoff REPO PR --actor SESSION_ID --version VERSION --to NEXT_SESSION --note 'scope | dependencies | tests and review links | holds | blocker | next step'`. Use your own ID to checkpoint. Transfer only by agreement, after releasing any integration turn. Keep notes brief and omit secrets. This changes local ownership only. Messaging needs separate authorization.
 

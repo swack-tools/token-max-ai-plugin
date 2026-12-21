@@ -142,6 +142,38 @@
       "evidence": "documented"
     },
     {
+      "id": "token-focus-codex",
+      "capability_refs": [
+        "skill:token-focus"
+      ],
+      "title": "Rank files by literal matches",
+      "input_or_trigger": "$token-focus Find references to setup in this project.",
+      "platform": "codex",
+      "prerequisites": [
+        "Install Token Max, Python 3.10+ and ripgrep."
+      ],
+      "expected_behavior": "Return ranked file counts and a continuation offset when more results are available.",
+      "sources": [
+        {
+          "path": "README.md",
+          "format": "markdown",
+          "mode": "section",
+          "required": true,
+          "heading_path": [
+            "Token Focus and the macOS menu bar"
+          ]
+        },
+        {
+          "path": "site/index.html",
+          "format": "html",
+          "mode": "section",
+          "required": true,
+          "selector": "#token-focus"
+        }
+      ],
+      "evidence": "documented"
+    },
+    {
       "id": "compact-read-codex",
       "capability_refs": [
         "skill:compact-read"

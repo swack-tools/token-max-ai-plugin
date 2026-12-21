@@ -1,15 +1,15 @@
 {
   "name": "token-max",
-  "version": "0.5.0",
-  "description": "Audit token use, page long logs and coordinate GitHub pull requests across sessions.",
+  "version": "0.6.0",
+  "description": "Audit token use, narrow searches with Token Focus, coordinate reviews with PR Kit and optionally track output savings on macOS.",
   "author": {
     "name": "swackhamer"
   },
   "skills": "./skills/",
   "interface": {
     "displayName": "Token Max",
-    "shortDescription": "Audit token use and coordinate GitHub pull requests.",
-    "longDescription": "Get a report-only audit in chat. With local Python, page logs and share PR state across sessions. GitHub reads use the authenticated GitHub CLI.",
+    "shortDescription": "Focus reads, track token use and coordinate reviews.",
+    "longDescription": "Get a report-only audit in chat. Use Token Focus for excerpts and PR Kit for shared reviews. An optional macOS menu bar app compares output sizes locally. GitHub reads use the authenticated GitHub CLI.",
     "developerName": "swackhamer",
     "category": "Productivity",
     "capabilities": [],
