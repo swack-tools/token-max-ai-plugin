@@ -130,3 +130,18 @@ Keep the schema pinned. For an approved schema update, copy the reviewed version
 into `.github/schemas/` and update its digest and commit in the validator.
 CI validates the sidecar. Keep changelog null while GitHub releases supply notes.
 Release from a reviewed main commit with a matching version tag.
+
+By default a version tag publishes automatically and requests a marketplace refresh.
+To publish under your own account, prefix the signed tag subject with `[manual] `
+(for example, `git tag -s vX.Y.Z -m '[manual] Token Max X.Y.Z'`). Push the tag,
+wait for **Release plugin archives**, then use that run's ID and the matching tag
+with a verified maintainer account from the repository root.
+
+```sh
+assets=$(mktemp -d)
+gh run download "$run_id" -n release-assets -D "$assets" &&
+  (cd "$assets" && shasum -a 256 -c SHA256SUMS) &&
+  gh release create "$tag" --verify-tag --generate-notes "$assets"/*.zip "$assets/SHA256SUMS" &&
+  gh workflow run pages.yml -R swack-tools/ai-plugin-marketplace --ref main \
+    -f plugin_repository=swack-tools/token-max-ai-plugin -f plugin_tag="$tag"
+```

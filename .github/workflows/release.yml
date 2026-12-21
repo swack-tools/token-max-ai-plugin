@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    outputs:
+      manual: ${{ steps.mode.outputs.manual }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +38,28 @@ jobs:
         run: python3 scripts/check_catalog_info.py
       - name: Build Claude and Codex archives
         run: python3 scripts/package_release.py "$RUNNER_TEMP/release"
+      - name: Check for maintainer publication
+        id: mode
+        run: |
+          git rev-parse --verify "refs/tags/$GITHUB_REF_NAME^{commit}" | grep -Fx "$GITHUB_SHA"
+          subject=""
+          if [[ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" == tag ]]; then
+            subject="$(git for-each-ref --format='%(contents:subject)' "refs/tags/$GITHUB_REF_NAME")"
+          fi
+          if [[ "$subject" == "[manual] "* ]]; then
+            echo "manual=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "manual=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Stage archives for maintainer publication
+        if: steps.mode.outputs.manual == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
       - name: Publish release
+        if: steps.mode.outputs.manual == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -49,6 +72,7 @@ jobs:
   notify-marketplace:
     name: Request marketplace refresh
     needs: release
+    if: needs.release.outputs.manual == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
