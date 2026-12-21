@@ -1,4 +1,4 @@
-import datetime, json, os, tempfile, time
+import datetime, json, os, tempfile
 from pathlib import Path
 from unittest.mock import patch
 import meter as m, bridge as b
@@ -11,7 +11,6 @@ def test():
         os.environ["PRKIT_HOME"] = tmp
         m.B = root
         d = m.connect()
-        now = int(time.time())
 
         def line(type, **kwargs):
             return (

@@ -291,7 +291,7 @@ def ag(d, path, s, start, now):
                     ):
                         continue
             except sqlite3.OperationalError:
-                pass
+                pass  # Tool attribution is optional when the steps table is unavailable.
         for idx, b in db.execute(
             "select idx,data from gen_metadata where idx>? order by idx",
             (s.get("idx", -1),),
@@ -354,7 +354,7 @@ def scan(d, now):
                 try:
                     mt = max(mt, os.stat(str(path) + "-wal").st_mtime_ns)
                 except FileNotFoundError:
-                    pass
+                    pass  # A database may have no active WAL.
             if (
                 mt < (m["last"] - 3) * 10**9
                 and not (a == "Antigravity" and "seed" not in m)
@@ -373,7 +373,7 @@ def scan(d, now):
                 s["mt"] = mt
                 put(d, k, s)
         except FileNotFoundError:
-            pass
+            pass  # A session file can disappear during rotation.
         except (sqlite3.Error, OSError):
             errors += 1
             retry.append(key(path).hex())
@@ -469,7 +469,7 @@ def main():
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return
-            m = scan(d, now)
+            scan(d, now)
     if not args.tick:
         report(d, now, 0 if args.all else args.minutes)
 

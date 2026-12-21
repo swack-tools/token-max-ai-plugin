@@ -128,7 +128,7 @@ def install():
             ):
                 measure(a, result, snapshots)
         except Exception:
-            pass
+            pass  # Measurement failures must not change PR Kit results.
         return result, status
 
     cli.run = tracked
