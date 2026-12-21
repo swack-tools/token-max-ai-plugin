@@ -74,6 +74,11 @@ that takes 334 text tokens versus 14,006 for one full read. On one line the
 same procedure takes 341 versus 6. These counts exclude model reasoning and
 tool framing. Whole-task cost and quality remain unmeasured.
 
+The [anonymized session replay](https://token-max.swacktech.com/review.html#session-replay)
+models paging for 52,596 recorded PR workflow replies. It shows how savings
+depend on how often the first page is enough, including the overhead when
+readers need every page.
+
 ## PR Kit
 
 Use a local execution environment with Python 3.10+ on macOS or Linux. For remote reads, authenticate the GitHub CLI for the intended host and account. Chat-only clients can still run the default audit. No extra CLI installation is required.

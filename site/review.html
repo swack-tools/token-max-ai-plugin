@@ -10,14 +10,14 @@
 <a class="skip-link" href="#main">Skip to review</a>
 <header class="masthead"><a class="brand" href="index.html"><span class="mark" aria-hidden="true">t−</span>token max<small>/ evidence</small></a><a class="repository" href="index.html">Installation &amp; guide ↗</a></header>
 <div class="layout"><aside class="sidebar"><nav aria-label="Review sections"><p class="nav-label">The evidence</p>
-<a href="#verdict">What is proven?</a><a href="#mechanisms">Hooks &amp; mechanisms</a><a href="#benchmark">Collector benchmark</a><a href="#pr-kit-benchmark">PR Kit benchmark</a><a href="#quality">Quality &amp; information loss</a><a href="#findings">Code review findings</a><a href="#research">Papers &amp; engineering blogs</a><a href="#experiment">Whole-task evaluation</a><a href="#future-hooks">Before adding hooks</a><a href="#reproduce">Reproduce the review</a></nav>
+<a href="#verdict">What is proven?</a><a href="#mechanisms">Hooks &amp; mechanisms</a><a href="#benchmark">Collector benchmark</a><a href="#pr-kit-benchmark">PR Kit benchmark</a><a href="#session-replay">Real-world replay</a><a href="#quality">Quality &amp; information loss</a><a href="#findings">Code review findings</a><a href="#research">Papers &amp; engineering blogs</a><a href="#experiment">Whole-task evaluation</a><a href="#future-hooks">Before adding hooks</a><a href="#reproduce">Reproduce the review</a></nav>
 <div class="sidebar-note">Token Max 0.5.0 · 21 Dec 2026<br>Local measurements · primary sources</div></aside>
 <main id="main">
 <section class="intro" id="verdict"><p class="eyebrow">IMPLEMENTATION REVIEW · RESEARCH · REPRODUCIBLE MEASUREMENTS</p>
 <h1>Smaller context.<br><em>Show the evidence.</em></h1>
 <p class="lede">The collector can make an audit cheaper to read. Whole-task savings and preserved model quality are still unmeasured.</p>
 <p><strong>Token Max 0.5.0</strong> ships seven skills for Codex, Claude, and Antigravity. The default audit runs in chat and proposes changes. The optional Python collector measures Codex logs. <a href="index.html#pr-kit">PR Kit</a> adds six skills for log reading and coordination across local sessions.</p>
-<p>There are no runtime hooks. The plugin leaves conversation history, model routing, and tool calls alone. The two benchmarks below measure text returned by the collector and by PR Kit’s log reader. Neither covers the native chat audit or the cost of a complete PR.</p>
+<p>There are no runtime hooks. The plugin leaves conversation history, model routing, and tool calls alone. Two synthetic benchmarks below measure text returned by the collector and by PR Kit’s log reader. A separate <a href="#session-replay">real-world replay</a> estimates paging costs from recorded replies. None covers the native chat audit or the cost of a complete PR.</p>
 <p>The demonstrated result is narrower: compact metadata needs fewer text tokens than reading a large, verbose synthetic log in full. Small inputs can get larger. Metadata correctness is tested; downstream coding success has not been evaluated in paired model runs. No percentage below is a promised reduction in API bills, subscription usage or future sessions.</p>
 <div class="callout"><strong>Decision:</strong> use the report to select evidence worth reading. Keep the original log available. A size ranking cannot replace a transcript or establish that a task passed.</div>
 </section>
@@ -56,6 +56,42 @@
 <p>All columns after log length count text tokens using the same encoding as the collector. The last column adds the full skill file once (229 tokens) and both JSON replies, including hashes. For the one-line log, reading the error directly costs just six tokens. For the longest log, the two replies and skill take 334 tokens. Use a filter when you know what to look for.</p>
 <p>The first call selects <code>--match 'ERROR:'</code>. The second repeats that filter with <code>--known</code> and the previous hash. Each run checks the exact numbered line, the unchanged response, and detection of a second matching error after a change. The helper still scans the file. Unrelated lines can change without changing the selected excerpt.</p>
 <p>Filtering omits context and can miss failures with other wording. Check the exit status and read surrounding lines before diagnosing a failure. These counts exclude commands, model reasoning, tool framing, and additional reads. <a href="benchmark-prkit.txt">Download PR Kit measurements and fixture hashes</a>.</p>
+</section>
+
+<section id="session-replay"><h2>Real-world replay of PR work</h2>
+<p>In one developer’s history across Codex, Claude and Antigravity, <strong>52,596 tool replies contained 40,417,954 text tokens</strong>. Just 3,098 replies accounted for 19,020,077 of those tokens. We modeled what would happen if PR Kit paged only those long replies.</p>
+<div class="callout"><strong>If the first page were enough half the time</strong>, paging would reduce the text in these workflows by about 4.69 million tokens (11.6%). If every page were needed every time, it would add 3.27 million. The archive cannot tell us how often a reader could safely stop.</div>
+<h3>When does paging help?</h3>
+<p>Each eligible reply has the same assumed probability of needing just one page. In every other case the reader takes all pages. Positive numbers mean fewer text tokens. Negative numbers mean extra overhead.</p>
+<div class="table-scroll"><table><thead><tr><th>Chance one page suffices</th><th>Modeled tokens saved</th><th>Share of recorded reply tokens</th></tr></thead><tbody>
+<tr><td>0%</td><td>-3,268,889</td><td>-8.1%</td></tr>
+<tr><td>25%</td><td>710,631</td><td>1.8%</td></tr>
+<tr><td>50%</td><td>4,690,152</td><td>11.6%</td></tr>
+<tr><td>75%</td><td>8,669,672</td><td>21.5%</td></tr>
+<tr><td>100%</td><td>12,649,192</td><td>31.3%</td></tr>
+</tbody></table></div>
+<p>Paging breaks even near 21% under these assumptions. A long CI log may need only a few lines to locate a failure. A review that requires the full diff pays extra for page headers and line numbers. Always verify the surrounding evidence and final status.</p>
+<h3>Where the tokens went</h3>
+<p>The last column uses the 50% assumption. The workflow rows and client rows describe the same replies from two angles. Read them separately. Each workflow includes its own skill loads, while the combined estimate counts the skill once per eligible session.</p>
+<div class="table-scroll"><table><thead><tr><th>Scope</th><th>Recorded tokens</th><th>Long replies</th><th>Modeled tokens saved</th></tr></thead><tbody>
+<tr><td>All PR workflows</td><td>40,417,954</td><td>3,098</td><td>4,690,152</td></tr>
+<tr><td>CI</td><td>15,617,574</td><td>1,151</td><td>1,681,802</td></tr>
+<tr><td>Review</td><td>7,427,659</td><td>536</td><td>833,016</td></tr>
+<tr><td>Merge and branch sync</td><td>6,743,390</td><td>532</td><td>848,724</td></tr>
+<tr><td>Other PR work</td><td>10,629,331</td><td>879</td><td>1,255,620</td></tr>
+<tr><td>Codex</td><td>29,305,316</td><td>2,340</td><td>3,513,222</td></tr>
+<tr><td>Claude</td><td>5,256,453</td><td>219</td><td>167,918</td></tr>
+<tr><td>Antigravity</td><td>5,856,185</td><td>539</td><td>1,009,012</td></tr>
+<tr><td>PR workflows plus local builds and tests</td><td>61,928,717</td><td>4,649</td><td>8,978,148</td></tr>
+</tbody></table></div>
+<p>The final row expands the sample to include local builds and tests, some unrelated to PRs. Its denominator is larger. Client coverage varies, so the numbers cannot rank the tools.</p>
+<h3>How we calculated the estimates</h3>
+<ul>
+<li>We paired recorded calls and results across 2,662 matching session identifiers, excluded marked Codex forks and removed duplicate call-ID and result pairs within each client. We classified commands by the first matching category in this order — merge or sync, review, CI, other PR work, then local builds and tests. Mixed commands can be misclassified. Indirect calls and unsupported formats, including some Antigravity records, can be missed.</li>
+<li>We counted captured text with tiktoken 0.14.0 and <code>o200k_base</code>. For replies of at least 3,000 tokens we simulated Token Max 0.5.0 <code>compact-read</code> with 6,000-character pages, numbered lines, JSON metadata and handles. We charged 229 tokens for the skill once in each of 938 eligible PR sessions. Shorter replies stayed unchanged. No recorded commands ran.</li>
+<li>To check the arithmetic, use the <a href="benchmark-replay.txt">anonymized aggregate counts</a>. Multiply the first-page savings by the assumed probability and the all-pages savings by the remaining probability, then add and round. Both endpoints already include skill overhead. Private transcripts and session identifiers are excluded, so the original classification cannot be reproduced from this download.</li>
+</ul>
+<p>These estimates cover paging alone. They exclude command prompts, tool framing, cache effects, reasoning, retries and any benefit from coordinating reviews or suppressing polls. No paired runs measured task quality, whole-session usage or bills.</p>
 </section>
 
 <section id="quality"><h2>Quality: retained facts and lost information</h2>

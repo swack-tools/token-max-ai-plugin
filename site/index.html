@@ -82,6 +82,7 @@
 <pre><code>python3 plugins/token-max/prkit_cli.py read build.log --match 'ERROR:'
 python3 plugins/token-max/prkit_cli.py read build.log --match 'ERROR:' --known HASH</code></pre>
 <p>An unchanged reply applies only to the selection. Inspect adjacent lines for clues and follow the byte cursor if the result spans pages. See the <a href="review.html#pr-kit-benchmark">PR Kit benchmark</a> for the short-log overhead and long-log results.</p>
+<p>The <a href="review.html#session-replay">real-world replay of 52,596 PR workflow replies</a> shows how often the first page would need to be enough for paging to save text tokens. It also shows the cost of reading every page.</p>
 <h3>Reuse this instruction</h3>
 <pre><code>Use compact-read for long logs and pr-state for PRs.
 Reuse one pr-watch observer. Check review-delta before requesting review.

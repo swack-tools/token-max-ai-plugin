@@ -83,3 +83,35 @@ def compare_measurements(test, actual, artifact):
     # Allow other tokenizer releases when they reproduce every measurement.
     test.assertTrue(expected.pop('tiktoken_version'))
     test.assertEqual({k: v for k, v in actual.items() if k != 'tiktoken_version'}, expected)
+
+
+class ReplayTests(unittest.TestCase):
+    def test_anonymous_replay_tables(self):
+        from bs4 import BeautifulSoup
+
+        site = Path(__file__).resolve().parents[1] / 'site'
+        scopes = json.loads((site / 'benchmark-replay.txt').read_text())['scopes']
+        total = scopes['All PR workflows']
+        for group in [('CI', 'Review', 'Merge and branch sync', 'Other PR work'),
+                      ('Codex', 'Claude', 'Antigravity')]:
+            for field in ('observed', 'replies', 'eligible', 'eligible_tokens'):
+                self.assertEqual(sum(scopes[k][field] for k in group), total[field])
+
+        def savings(row, probability):
+            return round(row['first_page_delta'] * probability +
+                         row['all_pages_delta'] * (1 - probability))
+
+        def rows(table):
+            return [[cell.get_text(strip=True) for cell in row.select('td')]
+                    for row in table.select('tbody tr')]
+
+        page = BeautifulSoup((site / 'review.html').read_text(), 'html.parser')
+        scenarios, breakdown = page.select('#session-replay table')
+        expected = []
+        for p in (0, .25, .5, .75, 1):
+            delta = savings(total, p)
+            expected.append([f'{p:.0%}', f'{delta:,}', f"{delta / total['observed']:.1%}"])
+        self.assertEqual(rows(scenarios), expected)
+        self.assertEqual(rows(breakdown), [
+            [name, f"{row['observed']:,}", f"{row['eligible']:,}", f'{savings(row, .5):,}']
+            for name, row in scopes.items()])

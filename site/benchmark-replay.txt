@@ -1,0 +1,89 @@
+{
+  "version": "0.5.0",
+  "unit": "o200k_base text tokens",
+  "delta": "Observed minus modeled. Positive means fewer tokens.",
+  "method": "review.html#session-replay",
+  "scopes": {
+    "All PR workflows": {
+      "replies": 52596,
+      "observed": 40417954,
+      "eligible": 3098,
+      "eligible_tokens": 19020077,
+      "skill_loads": 938,
+      "first_page_delta": 12649192,
+      "all_pages_delta": -3268889
+    },
+    "CI": {
+      "replies": 18979,
+      "observed": 15617574,
+      "eligible": 1151,
+      "eligible_tokens": 7128318,
+      "skill_loads": 248,
+      "first_page_delta": 4635123,
+      "all_pages_delta": -1271518
+    },
+    "Review": {
+      "replies": 9964,
+      "observed": 7427659,
+      "eligible": 536,
+      "eligible_tokens": 3288638,
+      "skill_loads": 186,
+      "first_page_delta": 2216093,
+      "all_pages_delta": -550062
+    },
+    "Merge and branch sync": {
+      "replies": 10491,
+      "observed": 6743390,
+      "eligible": 532,
+      "eligible_tokens": 3410059,
+      "skill_loads": 328,
+      "first_page_delta": 2326091,
+      "all_pages_delta": -628644
+    },
+    "Other PR work": {
+      "replies": 13162,
+      "observed": 10629331,
+      "eligible": 879,
+      "eligible_tokens": 5193062,
+      "skill_loads": 486,
+      "first_page_delta": 3400895,
+      "all_pages_delta": -889655
+    },
+    "Codex": {
+      "replies": 32715,
+      "observed": 29305316,
+      "eligible": 2340,
+      "eligible_tokens": 14225276,
+      "skill_loads": 642,
+      "first_page_delta": 9472730,
+      "all_pages_delta": -2446285
+    },
+    "Claude": {
+      "replies": 17068,
+      "observed": 5256453,
+      "eligible": 219,
+      "eligible_tokens": 1003540,
+      "skill_loads": 173,
+      "first_page_delta": 547531,
+      "all_pages_delta": -211696
+    },
+    "Antigravity": {
+      "replies": 2813,
+      "observed": 5856185,
+      "eligible": 539,
+      "eligible_tokens": 3791261,
+      "skill_loads": 123,
+      "first_page_delta": 2628931,
+      "all_pages_delta": -610908
+    },
+    "PR workflows plus local builds and tests": {
+      "replies": 83612,
+      "observed": 61928717,
+      "eligible": 4649,
+      "eligible_tokens": 32128111,
+      "skill_loads": 1351,
+      "first_page_delta": 22838479,
+      "all_pages_delta": -4882182
+    }
+  }
+}
