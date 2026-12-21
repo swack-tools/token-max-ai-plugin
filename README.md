@@ -65,6 +65,15 @@ This repository supplies a custom marketplace; it is not an official-directory
 listing. Maintainer tests and packaging instructions are on the website.
 
 
+## Benchmarks for 0.5.0
+
+The [collector](https://token-max.swacktech.com/review.html#benchmark) preserves
+a short error reference in all four synthetic logs. The [PR Kit benchmark](https://token-max.swacktech.com/review.html#pr-kit-benchmark)
+counts the skill and two replies for a known error. On the 2,001-line fixture
+that takes 334 text tokens versus 14,006 for one full read. On one line the
+same procedure takes 341 versus 6. These counts exclude model reasoning and
+tool framing. Whole-task cost and quality remain unmeasured.
+
 ## PR Kit
 
 Use a local execution environment with Python 3.10+ on macOS or Linux. For remote reads, authenticate the GitHub CLI for the intended host and account. Chat-only clients can still run the default audit. No extra CLI installation is required.
@@ -113,11 +122,14 @@ evidence in place. Remove old pages only after other sessions release their hand
 
 ## Maintainer checks
 
-Install `requirements-catalog.txt` in an isolated Python environment. Run these checks
+Install `requirements-catalog.txt` and `tiktoken==0.14.0` in an isolated Python environment. Run these checks
 from the repository root with all intended distribution files staged.
 
 ```sh
 python3 scripts/check_catalog_info.py
+python3 scripts/benchmark.py --output site/benchmark.txt
+python3 scripts/benchmark_prkit.py --output site/benchmark-prkit.txt
+git diff -- site/benchmark*.txt
 python3 -m unittest discover -s tests
 git archive --format=zip "$(git write-tree):plugins/token-max" > site/token-max.zip
 python3 scripts/check_site.py

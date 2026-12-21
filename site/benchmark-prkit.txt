@@ -1,0 +1,34 @@
+{
+  "plugin_version": "0.5.0",
+  "encoding": "o200k_base",
+  "tiktoken_version": "0.14.0",
+  "source_sha256": "dec538a2b64a9bbb74038c00f5054f79404ae20447c2bfb5febfbe35e5bc58e2",
+  "skill_tokens": 229,
+  "cases": [
+    {
+      "lines": 1,
+      "fixture_sha256": "540a3dc939cf3d8a0d507b161ca5d7ad6b2ea96ea5ceedec18e2f0818c00f324",
+      "raw": 6,
+      "match": 67,
+      "unchanged": 45,
+      "two_reads_with_skill": 341
+    },
+    {
+      "lines": 101,
+      "fixture_sha256": "b505544dc6604696e2a7fd6ca7fc977188fe52a0aaa6eedb5f84a7e0409d178b",
+      "raw": 706,
+      "match": 63,
+      "unchanged": 41,
+      "two_reads_with_skill": 333
+    },
+    {
+      "lines": 2001,
+      "fixture_sha256": "36aee894c59c83389b6cf106b2af817da19bdf6dc1e2f6552e6bddc1915d253d",
+      "raw": 14006,
+      "match": 64,
+      "unchanged": 41,
+      "two_reads_with_skill": 334
+    }
+  ],
+  "measurement": "Synthetic text tokens only. Full CLI stdout, skill counted once. Excludes commands, tool framing, reasoning, latency and model quality."
+}
