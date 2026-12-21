@@ -1,8 +1,6 @@
 # Token Max
 
-An in-app, report-only token audit for **Codex and Claude**. Install the plugin,
-ask for an audit, and get findings in chat. No terminal, Python setup or API key
-is required for the default review. It does not change your code or settings.
+Token Max pairs a **report-only token audit** with **PR Kit**, six skills for reading long logs and coordinating GitHub pull requests across sessions. The default audit runs in chat without terminal setup. PR Kit uses a local Python helper.
 
 ## Install
 
@@ -39,6 +37,12 @@ is required for the default review. It does not change your code or settings.
   The command registers the marketplace; use the desktop Plugins UI to install
   and test the plugin when working in the ChatGPT desktop app.
 
+- **Antigravity** on macOS or Linux — from a stable checkout, run
+  `python3 plugins/token-max/antigravity.py` to link all seven skills under
+  `~/.gemini/config/skills`. Restart the client. Run the same command with
+  `--remove` before moving the checkout. Existing unrelated skills are preserved.
+  If a name conflicts, keep your current installation or resolve the overlap first.
+
 ## Use
 
 - **Claude:** `/token-max:token-audit Review this session and project.`
@@ -59,3 +63,70 @@ internally only when requested and supported; no background hooks run.
 
 This repository supplies a custom marketplace; it is not an official-directory
 listing. Maintainer tests and packaging instructions are on the website.
+
+
+## PR Kit
+
+Use a local execution environment with Python 3.10+ on macOS or Linux. For remote reads, authenticate the GitHub CLI for the intended host and account. Chat-only clients can still run the default audit. No extra CLI installation is required.
+
+Try `$pr-state Check owner/repo PR 42 and report blockers.` in Codex or
+`/token-max:pr-state Check owner/repo PR 42 and report blockers.` in Claude Code.
+In Antigravity ask for the skill by name. For automatic routing, add this short rule to your project or personal instructions.
+
+> Use compact-read for long logs, pr-state for GitHub PR work, pr-watch while waiting and review-delta before requesting review. Use session-handoff for transfers and merge-coordinator for authorized integration. Respect repository policy and user approval.
+
+| Skill | Result |
+| --- | --- |
+| compact-read | Numbered excerpts, a byte cursor and a reusable content handle |
+| pr-state | A local board and a shared snapshot of head, base, checks, threads and owner |
+| pr-watch | One observer per PR with bounded backoff and output on change |
+| review-delta | Current-head reviews, older signals and local request reservations |
+| session-handoff | A checkpoint or agreed owner transfer tied to observed evidence |
+| merge-coordinator | One local integration turn per repository and target branch |
+
+From the checkout, replace the example repository and PR with your own.
+
+```sh
+python3 plugins/token-max/prkit_cli.py read build.log --match 'error'
+python3 plugins/token-max/prkit_cli.py refresh owner/repo 42
+python3 plugins/token-max/prkit_cli.py board owner/repo
+python3 plugins/token-max/prkit_cli.py delta owner/repo 42
+```
+
+Only the agreed opener should claim the PR. Other sessions reuse cached state.
+Run CI and review in parallel where permitted. Watch returns 0 on change or closure,
+124 when the window expires and 2 on error. Resume monitoring after timeouts.
+Inspect the actual App verdict and unresolved threads. Reserve before a permitted
+manual request and reconcile uncertain sends. A reservation sends nothing.
+
+Before integration verify mandatory job names, review coverage and repository rules.
+Supply each mandatory job with `--check`. A turn requires successful checks.
+Review proof is an owner attestation. Always recheck live head and target, use a
+remote race guard, verify the result and release the turn even after failure.
+Turns survive crashes. Confirm the holder has stopped before recovering a turn.
+The helper never posts, pushes, merges or deploys.
+
+Use one coordination host. Cooperating sessions share private snapshots, notes
+and PR metadata under `~/.local/state/prkit` or a private `PRKIT_HOME` (0700).
+Actor labels rely on cooperation. Avoid secret files. Uninstalling leaves
+evidence in place. Remove old pages only after other sessions release their handles.
+
+## Maintainer checks
+
+Install `requirements-catalog.txt` in an isolated Python environment. Run these checks
+from the repository root with all intended distribution files staged.
+
+```sh
+python3 scripts/check_catalog_info.py
+python3 -m unittest discover -s tests
+git archive --format=zip "$(git write-tree):plugins/token-max" > site/token-max.zip
+python3 scripts/check_site.py
+node --check site/site.js
+python3 scripts/package_release.py "$(mktemp -d)"
+```
+
+Review catalog examples, platform evidence and selectors when capabilities change.
+Keep the schema pinned. For an approved schema update, copy the reviewed version
+into `.github/schemas/` and update its digest and commit in the validator.
+CI validates the sidecar. Keep changelog null while GitHub releases supply notes.
+Release from a reviewed main commit with a matching version tag.

@@ -2,10 +2,10 @@
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Token Max — Documentation</title>
-<meta name="description" content="An in-app token audit for Codex and Claude. Install the plugin, invoke a skill, and get evidence-backed findings in chat.">
+<meta name="description" content="Audit token use in chat and coordinate GitHub pull requests with Codex, Claude Code and Antigravity.">
 <meta name="theme-color" content="#f6f5f1">
 <meta property="og:title" content="Token Max — Evidence before optimization">
-<meta property="og:description" content="An in-app audit for Codex and Claude, with no terminal setup.">
+<meta property="og:description" content="A report-only audit plus six skills for logs, reviews, CI and handoffs.">
 <meta property="og:type" content="website"><meta property="og:url" content="https://token-max.swacktech.com/">
 <link rel="canonical" href="https://token-max.swacktech.com/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css">
@@ -15,6 +15,7 @@
 <header class="masthead"><a class="brand" href="#overview" aria-label="Token Max home"><span class="mark" aria-hidden="true">t−</span>token max<small>/ docs</small></a><a class="repository" href="https://github.com/swack-tools/token-max-ai-plugin">View on GitHub ↗</a></header>
 <div class="layout"><aside class="sidebar"><nav aria-label="Documentation"><p class="nav-label">The guide</p><a href="#overview">Overview</a>
 <a href="#install-and-run">Install in your app</a>
+<a href="#pr-kit">PR Kit</a>
 <a href="#what-you-get">What you get</a>
 <a href="#fix-prompts">Copyable fix prompts</a>
 <a href="#run-only-the-local-collector">In-app requests</a>
@@ -28,8 +29,9 @@
 <a href="#development-and-removal">Development and removal</a>
 <a href="#troubleshooting">Troubleshooting</a>
 <a href="#hosting">Website &amp; GitHub Pages</a></nav><div class="sidebar-note"><span class="status-dot" aria-hidden="true"></span>Local evidence collection<br>No API key required</div></aside>
-<main id="main"><section class="intro" id="overview"><p class="eyebrow">CODEX + CLAUDE · TOKEN AUDIT</p><h1>Evidence before<br><em>optimization.</em></h1><p class="lede">Understand where your tokens go.<br>Find changes worth testing.</p><p>Review your session and available project to find <strong>evidence-backed ways to use fewer tokens</strong>. The command checks instruction bloat, repeated exploration, large tool outputs, long files/functions, plugins/MCP, and model-routing rules. It returns a report in chat with concrete proposals and validation steps.</p>
+<main id="main"><section class="intro" id="overview"><p class="eyebrow">TOKEN AUDIT + PR KIT</p><h1>Evidence before<br><em>optimization.</em></h1><p class="lede">Understand where your tokens go.<br>Coordinate reviews across sessions.</p><p>Review your session and available project to find <strong>evidence-backed ways to use fewer tokens</strong>. The audit checks instruction bloat, repeated exploration, large tool outputs, long files/functions, plugins/MCP, and model-routing rules. It returns a report in chat with concrete proposals and validation steps.</p>
 <p>It does not equate “smaller file,” “cheaper model,” or “more plugins” with proven savings. Actual usage comes from session counters. Recommendations are labeled measured, estimated, or hypothesis.</p>
+<p>Working across branches? <a href="#pr-kit">PR Kit</a> lets sessions share one view of checks, feedback and ownership while independent work continues.</p>
 <p><strong>No runtime hooks are installed.</strong> See the <a href="review.html">implementation review, reproducible benchmark and research</a> for measured reductions, added overhead and the limits of quality claims.</p>
 
 <div class="principles"><div><span class="tag measured">Measured</span><p>What the log or file actually records.</p></div><div><span class="tag estimated">Estimated</span><p>A calculation with explicit assumptions.</p></div><div><span class="tag hypothesis">Hypothesis</span><p>A proposed change that needs a test.</p></div></div></section>
@@ -58,6 +60,27 @@
 <pre><code>codex plugin marketplace add https://github.com/swack-tools/token-max-ai-plugin.git --ref main</code></pre>
 <p>This registers the source. Use the desktop Plugins UI to install and test it in the ChatGPT desktop app.</p>
 <p>Official references: <a href="https://developers.openai.com/plugins/build/plugins">OpenAI plugin packaging and marketplaces</a>, <a href="https://developers.openai.com/plugins/build/plugins">Codex CLI marketplace commands</a>, <a href="https://code.claude.com/docs/en/plugin-marketplaces">Claude marketplaces</a>, and <a href="https://support.claude.com/en/articles/13837440-use-plugins-in-claude">Claude Desktop plugin installation</a>.</p>
+</section>
+<section id="pr-kit"><p class="eyebrow">SIX WORKFLOW SKILLS</p>
+<h2>One PR, one observer</h2>
+<p>Keep development parallel. Let one session watch CI and review while others read the same local snapshot. Only the last update to a shared branch needs a turn.</p>
+<h3>Start with the open PR</h3>
+<p>PR Kit needs local execution with Python 3.10+ on macOS or Linux. For GitHub reads, verify the account and host in the authenticated GitHub CLI. Replace <code>owner/repo</code> and <code>42</code> below.</p>
+<pre><code>$pr-state Check owner/repo PR 42 and report blockers.</code></pre>
+<p>In Claude Code use <code>/token-max:pr-state</code>. For Antigravity, run <code>python3 plugins/token-max/antigravity.py</code> from a stable checkout, start a new session and ask for the skill by name. Use <code>--remove</code> before moving the checkout.</p>
+<ol>
+<li><strong>pr-state</strong> shares the head, target, checks and owner. The board lists locally observed work.</li>
+<li><strong>pr-watch</strong> waits for evidence to change. Resume after a timeout.</li>
+<li><strong>compact-read</strong> pages the failing part of a saved log and skips unchanged excerpts.</li>
+<li><strong>review-delta</strong> separates current reviews from older signals. Verify the actual verdict before reserving any manual request.</li>
+<li><strong>session-handoff</strong> saves a checkpoint with the current head and base for the next owner.</li>
+<li><strong>merge-coordinator</strong> reserves a short local turn. Recheck live evidence, use the approved remote update method, verify the result and release the turn.</li>
+</ol>
+<h3>Reuse this instruction</h3>
+<pre><code>Use compact-read for long logs and pr-state for PRs.
+Reuse one pr-watch observer. Check review-delta before requesting review.
+Use session-handoff for transfers and merge-coordinator for authorized integration.</code></pre>
+<p>GitHub access is read-only. Cooperating sessions must share one machine. Local reservations cannot prevent outside updates or grant approval. PR metadata, notes and file excerpts persist under <code>~/.local/state/prkit</code> after uninstall. Avoid secrets. See the <a href="https://github.com/swack-tools/token-max-ai-plugin#pr-kit">command guide and limits</a>.</p>
 </section>
 <section id="what-you-get"><h2><span class="section-number">02</span>Your report stays in chat</h2>
 <p>The skill reviews the visible session and accessible project, then returns up to five prioritized findings with references, evidence labels, tradeoffs, quality checks, a copyable fix prompt per actionable finding and one next experiment. Ask to save or export the report if you want a file; with file tools, the agent can write <code>.token-audit/AUDIT.md</code>.</p>
@@ -88,7 +111,7 @@ Save this audit report in the project.</code></pre>
 <p>The <a href="review.html">published synthetic benchmark</a> measures this optional collector's representation, not the default native-tools review, complete model interactions, bills or task quality. Invocation, tool calls and extra retrieval all add overhead.</p>
 </section>
 <section id="fix-prompts"><h2>From findings to copyable fix prompts</h2>
-<p>Available in plugin <strong>0.4.0</strong>. Use the existing audit command; no new command, hook or runtime is needed. Each actionable finding includes a short prompt by default. Ask for one combined prompt to cover all actionable findings without repeating shared constraints. On a follow-up, the skill reuses the visible audit and only checks evidence that is missing or stale.</p>
+<p>Available since plugin <strong>0.4.0</strong>. Use the existing audit command; no new command, hook or runtime is needed. Each actionable finding includes a short prompt by default. Ask for one combined prompt to cover all actionable findings without repeating shared constraints. On a follow-up, the skill reuses the visible audit and only checks evidence that is missing or stale.</p>
 <h3>Ask inside your app</h3>
 <pre><code>$token-audit Review this project and include a fix prompt for each actionable finding.
 /token-max:token-audit Review this project and give me one combined fix prompt.</code></pre>

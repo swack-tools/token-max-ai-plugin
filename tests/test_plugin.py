@@ -1,4 +1,4 @@
-"""Ensure marketplace installs can carry one self-contained skill to either host."""
+"""Ensure marketplace installs can carry the self-contained plugin to either host."""
 import json
 from pathlib import Path
 import re
@@ -39,3 +39,48 @@ class PluginTests(unittest.TestCase):
             self.assertFalse((installed / 'hooks').exists())
             self.assertFalse((installed / '.mcp.json').exists())
             self.assertTrue((installed / 'skills/token-audit/scripts/audit.py').is_file())
+
+
+class DistributionTests(unittest.TestCase):
+    def test_release_zip_runs_outside_checkout(self):
+        import os
+        import subprocess
+        import sys
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            env = dict(os.environ, HOME=temp, PRKIT_HOME=str(home / "private"))
+            env.pop("PYTHONPATH", None)
+
+            def invoke(script, *args, check=True):
+                return subprocess.run([sys.executable, script, *args], env=env, cwd=home,
+                                      text=True, capture_output=True, check=check)
+
+            invoke(ROOT / "scripts/package_release.py", home)
+            names = {"compact-read", "pr-state", "pr-watch", "review-delta",
+                     "merge-coordinator", "session-handoff", "token-audit"}
+            links = home / ".gemini/config/skills"
+            for client in ("claude", "codex"):
+                with zipfile.ZipFile(home / f"token-max-{client}.zip") as archive:
+                    archive.extractall(home / client)
+                plugin = home / client / "token-max"
+                self.assertEqual({p.parent.name for p in (plugin / "skills").glob("*/SKILL.md")}, names)
+                result = invoke(plugin / "prkit_cli.py", "read", plugin / "skills/pr-state/SKILL.md",
+                                "--start", "2", "--end", "2")
+                self.assertIn("name: pr-state", json.loads(result.stdout)["text"])
+                setup = plugin / "antigravity.py"
+                invoke(setup)
+                invoke(setup)
+                self.assertEqual({p.name for p in links.iterdir()}, names)
+                for p in links.iterdir():
+                    self.assertEqual(p.resolve().parents[1], plugin.resolve())
+                invoke(setup, "--remove")
+                self.assertFalse(list(links.iterdir()))
+                conflict = links / "token-audit"
+                conflict.write_text("preserve")
+                self.assertNotEqual(invoke(setup, check=False).returncode, 0)
+                invoke(setup, "--remove")
+                self.assertEqual(list(links.iterdir()), [conflict])
+                self.assertEqual(conflict.read_text(), "preserve")
+                conflict.unlink()

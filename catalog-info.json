@@ -140,12 +140,204 @@
         }
       ],
       "evidence": "documented"
+    },
+    {
+      "id": "compact-read-codex",
+      "capability_refs": [
+        "skill:compact-read"
+      ],
+      "title": "Inspect a long build log",
+      "input_or_trigger": "$compact-read Show the first error in build.log.",
+      "platform": "codex",
+      "prerequisites": [
+        "Install Token Max with local Python 3.10+ on macOS or Linux. Provide a non-sensitive text log."
+      ],
+      "expected_behavior": "Return a numbered excerpt and a cursor for remaining text.",
+      "sources": [
+        {
+          "path": "README.md",
+          "format": "markdown",
+          "mode": "section",
+          "required": true,
+          "heading_path": [
+            "PR Kit"
+          ]
+        },
+        {
+          "path": "site/index.html",
+          "format": "html",
+          "mode": "section",
+          "required": true,
+          "selector": "#pr-kit"
+        }
+      ],
+      "evidence": "documented"
+    },
+    {
+      "id": "pr-state-codex",
+      "capability_refs": [
+        "skill:pr-state"
+      ],
+      "title": "Inspect PR state",
+      "input_or_trigger": "$pr-state Check owner/repo PR 42 and report blockers.",
+      "platform": "codex",
+      "prerequisites": [
+        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub CLI and substitute an accessible repository and PR."
+      ],
+      "expected_behavior": "Show observed head, base, ownership, checks and review signals.",
+      "sources": [
+        {
+          "path": "README.md",
+          "format": "markdown",
+          "mode": "section",
+          "required": true,
+          "heading_path": [
+            "PR Kit"
+          ]
+        },
+        {
+          "path": "site/index.html",
+          "format": "html",
+          "mode": "section",
+          "required": true,
+          "selector": "#pr-kit"
+        }
+      ],
+      "evidence": "documented"
+    },
+    {
+      "id": "pr-watch-codex",
+      "capability_refs": [
+        "skill:pr-watch"
+      ],
+      "title": "Watch a pull request",
+      "input_or_trigger": "$pr-watch Monitor owner/repo PR 42 for CI changes.",
+      "platform": "codex",
+      "prerequisites": [
+        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub CLI and substitute an accessible repository and PR."
+      ],
+      "expected_behavior": "Reuse one observer and report changes or blockers. Resume after timeouts.",
+      "sources": [
+        {
+          "path": "README.md",
+          "format": "markdown",
+          "mode": "section",
+          "required": true,
+          "heading_path": [
+            "PR Kit"
+          ]
+        },
+        {
+          "path": "site/index.html",
+          "format": "html",
+          "mode": "section",
+          "required": true,
+          "selector": "#pr-kit"
+        }
+      ],
+      "evidence": "documented"
+    },
+    {
+      "id": "review-delta-codex",
+      "capability_refs": [
+        "skill:review-delta"
+      ],
+      "title": "Check review coverage",
+      "input_or_trigger": "$review-delta Check Codex App feedback on owner/repo PR 42.",
+      "platform": "codex",
+      "prerequisites": [
+        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub CLI and substitute an accessible repository and PR."
+      ],
+      "expected_behavior": "Separate reviews on this head from older evidence. Do not send a request.",
+      "sources": [
+        {
+          "path": "README.md",
+          "format": "markdown",
+          "mode": "section",
+          "required": true,
+          "heading_path": [
+            "PR Kit"
+          ]
+        },
+        {
+          "path": "site/index.html",
+          "format": "html",
+          "mode": "section",
+          "required": true,
+          "selector": "#pr-kit"
+        }
+      ],
+      "evidence": "documented"
+    },
+    {
+      "id": "session-handoff-codex",
+      "capability_refs": [
+        "skill:session-handoff"
+      ],
+      "title": "Checkpoint PR work",
+      "input_or_trigger": "$session-handoff Checkpoint my claimed PR 42 in owner/repo.",
+      "platform": "codex",
+      "prerequisites": [
+        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub CLI and substitute an accessible repository and PR."
+      ],
+      "expected_behavior": "Record a private note bound to the observed version without messaging anyone.",
+      "sources": [
+        {
+          "path": "README.md",
+          "format": "markdown",
+          "mode": "section",
+          "required": true,
+          "heading_path": [
+            "PR Kit"
+          ]
+        },
+        {
+          "path": "site/index.html",
+          "format": "html",
+          "mode": "section",
+          "required": true,
+          "selector": "#pr-kit"
+        }
+      ],
+      "evidence": "documented"
+    },
+    {
+      "id": "merge-coordinator-codex",
+      "capability_refs": [
+        "skill:merge-coordinator"
+      ],
+      "title": "Coordinate final integration",
+      "input_or_trigger": "$merge-coordinator Check whether my claimed PR 42 in owner/repo can take a turn for main.",
+      "platform": "codex",
+      "prerequisites": [
+        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub CLI and substitute an accessible repository and PR."
+      ],
+      "expected_behavior": "Inspect gates and report blockers. A local turn requires verified evidence and authorization. No remote write occurs.",
+      "sources": [
+        {
+          "path": "README.md",
+          "format": "markdown",
+          "mode": "section",
+          "required": true,
+          "heading_path": [
+            "PR Kit"
+          ]
+        },
+        {
+          "path": "site/index.html",
+          "format": "html",
+          "mode": "section",
+          "required": true,
+          "selector": "#pr-kit"
+        }
+      ],
+      "evidence": "documented"
     }
   ],
   "platforms": {
     "claude-code": {
       "status": "documented",
-      "notes": "Use the /token-max:token-audit skill invocation in chat.",
+      "notes": "Use /token-max:token-audit in chat or /token-max:pr-state with the local PR Kit runtime.",
       "sources": [
         {
           "path": "README.md",
@@ -178,7 +370,7 @@
     },
     "codex": {
       "status": "documented",
-      "notes": "Install through the app, then invoke $token-audit or choose the skill where available.",
+      "notes": "Invoke $token-audit in chat or use $pr-state with the local PR Kit runtime.",
       "sources": [
         {
           "path": "README.md",
