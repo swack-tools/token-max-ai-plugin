@@ -57,7 +57,16 @@ def excerpt(path, start, end, match, radius):
         hit = next((i for i, line in enumerate(lines, 1) if i >= start and match in line), None)
         if not hit:
             raise ValueError("No literal match at or after start.")
-        start, end = max(1, hit - radius), hit + radius
+        # Reserve space for the hit before adding any leading context.
+        lower = max(start, hit - radius)
+        start, end = hit, hit + radius
+        budget = PAGE - len(str(hit)) - len(lines[hit-1]) - 2
+        while start > lower:
+            cost = len(str(start-1)) + len(lines[start-2]) + 2
+            if cost > budget:
+                break
+            budget -= cost
+            start -= 1
     end = min(end or start + 79, len(lines))
     if start > end:
         raise ValueError("Empty range.")

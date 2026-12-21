@@ -147,6 +147,7 @@ def logs(d, path, a, s, start):
             s["pos"] = f.tell()
             if a == "Codex" and not (
                 b"token_count" in line
+                or b"token_usage_record" in line
                 or b'"turn_context"' in line
                 or b'tool_call_output"' in line
                 or b'"function_call_output"' in line
@@ -183,21 +184,29 @@ def logs(d, path, a, s, start):
                         if p != "other":
                             s["phase"] = [p, t]
                         continue
-                    if x.get("type") != "token_count":
+                    # Both formats describe the same cumulative thread counters.
+                    if row.get("type") == "token_usage_record":
+                        u = x.get("thread_token_usage")
+                        last = x.get("usage")
+                    elif x.get("type") == "token_count":
+                        info = x.get("info") or {}
+                        u = info.get("total_token_usage")
+                        last = info.get("last_token_usage")
+                    else:
                         continue
-                    info = x.get("info") or {}
-                    u = info.get("total_token_usage")
                     if not u:
                         continue
                     names = ["input_tokens", "cached_input_tokens", "output_tokens"]
                     cur = [u.get(k, 0) for k in names]
+                    if any(type(v) is not int or v < 0 for v in cur) or cur[1] > cur[0]:
+                        continue
                     prev = s.get("prev")
                     s["prev"] = cur
                     if prev == cur:
                         continue
                     if prev is None or any(x < y for x, y in zip(cur, prev)):
                         delta = [
-                            (info.get("last_token_usage") or u).get(k, 0) for k in names
+                            (last or u).get(k, 0) for k in names
                         ]
                     else:
                         delta = [x - y for x, y in zip(cur, prev)]

@@ -27,6 +27,14 @@ class FocusTests(unittest.TestCase):
         self.path.write_text('a'*200+'\n'+'b'*4900)
         self.assertEqual(focus.excerpt(self.path,1,2,None,1)[1]['through'],1)
 
+    def test_long_context_keeps_match_and_honors_start(self):
+        self.path.write_text(('a'*450+'\n')*12+'target_symbol\n')
+        for start in [1, 12]:
+            _, row = focus.excerpt(self.path, start, None, 'target_symbol', 12)
+            self.assertGreaterEqual(row['start'], start)
+            self.assertIn('13 target_symbol', row['text'])
+            self.assertLessEqual(len(row['text']), focus.PAGE)
+
     @unittest.skipUnless(shutil.which('rg'),'requires ripgrep')
     def test_literal(self):
         full,row = focus.search(self.path,'foo',0)
