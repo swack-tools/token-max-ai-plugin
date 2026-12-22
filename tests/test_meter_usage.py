@@ -690,5 +690,53 @@ with tempfile.TemporaryDirectory() as tmp:
         ('focus-read', 50, 10, 0),
         ('focus-read', 0, 10, 1),
     ], p17got
+
+    # 13. PR #17 Round 2 Codex findings:
+    # - Transitive store dependencies (a -> b -> c) refresh and invalidate across hops.
+    # - Default runner options (opts={workdir: "sub2"}) apply when omitted/undefined and yield to {} / null.
+    # - Variadic .map() callback control flow and pre-call cmd mutations are rejected; clean .map() passes.
+    p17r2_log = root / 'rollout-19191919-1919-1919-1919-191919191919.jsonl'
+    p17r2_rows = [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        # Transitive chain a -> b -> c: redefine a from subdir to sub2, then invoke c.
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 't1', 'name': 'exec', 'arguments': 'store("a", ' + json.dumps('async cmd => tools.exec_command({cmd, workdir: "subdir"})') + '); store("b", ' + json.dumps('async cmd => eval(load("a"))(cmd)') + '); store("c", ' + json.dumps('async cmd => eval(load("b"))(cmd)') + ')'}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 't1', 'output': 'ok'}},
+        {'timestamp': iso(t0 + 3), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 't2', 'name': 'exec', 'arguments': 'store("a", ' + json.dumps('async cmd => tools.exec_command({cmd, workdir: "sub2"})') + '); await eval(load("c"))("head -n 3 subfile.py")'}},
+        {'timestamp': iso(t0 + 4), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 't2', 'output': 'sub2_1 x y z'}},
+        # Conditional taint on a invalidates b and c transitively; unconditional restore revives c cleanly.
+        {'timestamp': iso(t0 + 5), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 't3', 'name': 'exec', 'arguments': 'if (false) store("a", ' + json.dumps('async cmd => tools.exec_command({cmd})') + '); await eval(load("c"))("tail -n 2 subfile.py")'}},
+        {'timestamp': iso(t0 + 6), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 't3', 'output': 'sub2_29 x y z'}},
+        {'timestamp': iso(t0 + 7), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 't4', 'name': 'exec', 'arguments': 'store("a", ' + json.dumps('async cmd => tools.exec_command({cmd, workdir: "sub2"})') + '); await eval(load("c"))("tail -n 2 subfile.py")'}},
+        {'timestamp': iso(t0 + 8), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 't4', 'output': 'sub2_29 x y z'}},
+        # Default runner options: omitted -> sub2; explicit {} -> root; dynamic default -> rejected.
+        {'timestamp': iso(t0 + 9), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 't5', 'name': 'exec', 'arguments': 'store("defopt", ' + json.dumps('async (cmd, opts={workdir: "sub2"}) => tools.exec_command({cmd, ...opts})') + '); await eval(load("defopt"))("head -n 2 subfile.py")'}},
+        {'timestamp': iso(t0 + 10), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 't5', 'output': 'sub2_1 x y z'}},
+        {'timestamp': iso(t0 + 11), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 't6', 'name': 'exec', 'arguments': 'await eval(load("defopt"))("head -n 2 sub_root_only.py", {})'}},
+        {'timestamp': iso(t0 + 12), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 't6', 'output': 'r_1 a b c d e'}},
+        {'timestamp': iso(t0 + 13), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 't7', 'name': 'exec', 'arguments': 'store("dynopt", ' + json.dumps('async (cmd, opts=getOpts()) => tools.exec_command({cmd, ...opts})') + '); await eval(load("dynopt"))("head -n 2 sub_root_only.py")'}},
+        {'timestamp': iso(t0 + 14), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 't7', 'output': 'r_1 a b c d e'}},
+        # Variadic .map() with conditional callback return -> 0 rows; direct cmd mutation -> 0 rows; clean .map() -> 2 rows.
+        {'timestamp': iso(t0 + 15), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 't8', 'name': 'exec', 'arguments': 'store("vcond", ' + json.dumps('async (...cmds) => Promise.all(cmds.map(cmd => { if (cmd.startsWith("head")) return; return tools.exec_command({cmd, workdir: "sub2"}); }))') + '); await eval(load("vcond"))("head -n 3 subfile.py")'}},
+        {'timestamp': iso(t0 + 16), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 't8', 'output': 'sub2_1 x y z'}},
+        {'timestamp': iso(t0 + 17), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 't9', 'name': 'exec', 'arguments': 'store("mutcmd", ' + json.dumps('async cmd => { cmd = "cat subfile.py"; return tools.exec_command({cmd, workdir: "sub2"}); }') + '); await eval(load("mutcmd"))("head -n 1 subfile.py")'}},
+        {'timestamp': iso(t0 + 18), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 't9', 'output': 'sub2_1 x y z'}},
+        {'timestamp': iso(t0 + 19), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 't10', 'name': 'exec', 'arguments': 'store("vclean", ' + json.dumps('async (...cmds) => Promise.all(cmds.map(cmd => tools.exec_command({cmd, workdir: "sub2"})))') + '); await eval(load("vclean"))("head -n 1 subfile.py", "tail -n 1 subfile.py")'}},
+        {'timestamp': iso(t0 + 20), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 't10', 'output': 'sub2_1 x y z'}},
+    ]
+    p17r2_log.write_text(''.join(json.dumps(r) + chr(10) for r in p17r2_rows))
+    meter.logs(d, p17r2_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    p17r2sid = meter.key(('Codex', '19191919-1919-1919-1919-191919191919'))
+    p17r2got = d.execute('select op, full, sent, paged from pairs join attribution on pair=pairs.rowid where sid=? order by pairs.rowid', (p17r2sid,)).fetchall()
+    # t2: sub2/subfile (120, 12, 0); t3: invalidated (0 rows); t4: restored tail sub2/subfile (0, 8, 1);
+    # t5: defopt omitted opts -> sub2/subfile (0, 8, 1); t6: defopt explicit {} -> root/sub_root_only (300, 12, 0);
+    # t7/t8/t9: rejected (0 rows); t10: vclean 2 calls on sub2/subfile (0, 4, 1) x2.
+    assert p17r2got == [
+        ('focus-read', 120, 12, 0),
+        ('focus-read', 0, 8, 1),
+        ('focus-read', 0, 8, 1),
+        ('focus-read', 300, 12, 0),
+        ('focus-read', 0, 4, 1),
+        ('focus-read', 0, 4, 1),
+    ], p17r2got
     d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)

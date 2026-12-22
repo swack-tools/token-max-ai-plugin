@@ -34,6 +34,27 @@ _RE_JS_BRANCH = re.compile(
     r"\b(?:if|else|for|while|do|switch|try|catch|finally|function|return|throw)\b|\?|&&|\|\||=>"
 )
 _RE_JS_IDENT = re.compile(r"^[A-Za-z_$][\w$]*$")
+_RE_DIRECT_PREAMBLE = re.compile(
+    r"^\s*(?:\{\s*)?"
+    r"(?:(?:return|(?:let|const|var)\s+([A-Za-z_$][\w$]*)\s*=)\s*)?"
+    r"(?:[A-Za-z_$][\w$.]*\s*\(\s*|\(\s*)*(?:await\s+)?\(*\s*$"
+)
+_RE_VARIADIC_PRE_MAP = re.compile(
+    r"^\s*(?:\{\s*)?"
+    r"(?:for\s*\(\s*(?:let|const|var)\s+([A-Za-z_$][\w$]*)\s+of\s+)?"
+    r"(?:(?:return|(?:let|const|var)\s+([A-Za-z_$][\w$]*)\s*=)\s*)?"
+    r"(?:await\s+)?(?:Promise\.(?:all|allSettled)\s*\(\s*)?\(*\s*$"
+)
+_RE_VARIADIC_POST_MAP = re.compile(
+    r"^\s*=>\s*(?:\{\s*)?"
+    r"(?:(?:return|(?:let|const|var)\s+([A-Za-z_$][\w$]*)\s*=)\s*)?"
+    r"(?:[A-Za-z_$][\w$.]*\s*\(\s*|\(\s*)*(?:await\s+)?\(*\s*$"
+)
+_RE_IIFE_PREAMBLE = re.compile(
+    r"^\s*(?:\{\s*)?"
+    r"(?:(?:return|(?:let|const|var)\s+([A-Za-z_$][\w$]*)\s*=)\s*)?"
+    r"(?:[A-Za-z_$][\w$.]*\s*\(\s*)*(?:await\s+)?"
+)
 _RE_REMOTE_EXEC = re.compile(r"\b(?:ssh|scp|sftp|kubectl|docker|podman)\b")
 _RE_LOAD_CALL = re.compile(r"""^load\(\s*(['"])(.*?)\1\s*\)$""", re.S)
 _RE_LOAD_ANY = re.compile(r"""\bload\(\s*(['"])(.*?)\1\s*\)""")
@@ -349,7 +370,7 @@ def _scan_js_string_with_store(s, idx, js_store=None, allow_param=False):
                 if ent and ent.get("kind") == "str":
                     out.append(ent["val"])
                     continue
-                if ent and ent.get("kind") == "runner" and allow_param and isinstance(ent.get("src"), str):
+                if ent and ent.get("kind") in ("runner", "pending_runner") and allow_param and isinstance(ent.get("src"), str):
                     out.append(ent["src"])
                     continue
             if allow_param and _RE_JS_IDENT.match(expr):
@@ -664,36 +685,230 @@ def _find_js_ident_call(src, needle, start=0):
     return -1, -1, "".join(code_before)
 
 
-def _analyze_js_runner(fn_src, js_store, default_cwd, depth=0):
-    if depth > 3 or not isinstance(fn_src, str) or "=>" not in fn_src or _RE_REMOTE_EXEC.search(fn_src):
+def _split_top_level_arrow(fn_src):
+    n = len(fn_src)
+    i = 0
+    depth = 0
+    while i < n:
+        ch = fn_src[i]
+        if ch in ("'", '"', "`"):
+            i, _ = _scan_js_string(fn_src, i)
+            continue
+        if ch == "/" and i + 1 < n and fn_src[i + 1] in ("/", "*"):
+            i = _skip_js_ws_and_comments(fn_src, i)
+            continue
+        if ch in ("(", "[", "{"):
+            depth += 1
+        elif ch in (")", "]", "}"):
+            depth -= 1
+            if depth < 0:
+                return None, None
+        elif depth == 0 and fn_src.startswith("=>", i):
+            return fn_src[:i], fn_src[i + 2:]
+        i += 1
+    return None, None
+
+
+def _split_js_param_default(p_str):
+    n = len(p_str)
+    i = 0
+    depth = 0
+    while i < n:
+        ch = p_str[i]
+        if ch in ("'", '"', "`"):
+            i, _ = _scan_js_string(p_str, i)
+            continue
+        if ch == "/" and i + 1 < n and p_str[i + 1] in ("/", "*"):
+            i = _skip_js_ws_and_comments(p_str, i)
+            continue
+        if ch in ("(", "[", "{"):
+            depth += 1
+        elif ch in (")", "]", "}"):
+            depth -= 1
+            if depth < 0:
+                return p_str.strip(), None
+        elif (
+            ch == "="
+            and depth == 0
+            and (i == 0 or p_str[i - 1] not in ("!", "<", ">", "="))
+            and (i + 1 >= n or p_str[i + 1] not in ("=", ">"))
+        ):
+            return p_str[:i].strip(), p_str[i + 1:].strip()
+        i += 1
+    return p_str.strip(), None
+
+
+def _compose_delegated_runner(
+    base, added, call_args, opt_param, opt_def_kind, opt_defaults,
+    cmd_default, fn_src, default_cwd, deps, js_store,
+):
+    merged_prefix = _validate_runner_prefix(base["prefix"] + added)
+    if merged_prefix is None:
         return None
-    header, body = fn_src.split("=>", 1)
+    for a in call_args[2:]:
+        sa = a.strip()
+        if not (sa in ("undefined", "null", "true", "false") or sa.isdigit()):
+            return None
+    base_has_spread = bool(base.get("has_opt_spread"))
+    base_opt_defs = dict(base.get("opt_defaults") or {})
+    if len(call_args) == 1 or call_args[1].strip() == "undefined":
+        eff_pre_cwd = {**base["pre_cwd"], **(base_opt_defs if base_has_spread else {})}
+        fwd_opts = False
+        eff_opt_defaults = {}
+    else:
+        arg1 = call_args[1].strip()
+        if arg1 in ("null", "true", "false") or arg1.isdigit():
+            eff_pre_cwd = dict(base["pre_cwd"])
+            fwd_opts = False
+            eff_opt_defaults = {}
+        elif opt_param and arg1 == opt_param:
+            eff_pre_cwd = dict(base["pre_cwd"])
+            fwd_opts = base_has_spread
+            if not base_has_spread:
+                eff_opt_defaults = {}
+            elif opt_def_kind == "none":
+                eff_opt_defaults = base_opt_defs
+            elif opt_def_kind == "empty":
+                eff_opt_defaults = {}
+            else:
+                eff_opt_defaults = dict(opt_defaults)
+        elif arg1.startswith("{") and arg1.endswith("}"):
+            in_props = _parse_js_object_props(arg1[1:-1], js_store=js_store)
+            if in_props is None or "cmd" in in_props:
+                return None
+            in_cwd = {}
+            for ck in ("workdir", "cwd"):
+                if ck in in_props:
+                    wv = in_props[ck]
+                    if wv == _JS_NULL:
+                        in_cwd[ck] = _JS_NULL
+                    else:
+                        _, ok_w = _resolve_cwd_value(wv, default_cwd)
+                        if not ok_w:
+                            return None
+                        in_cwd[ck] = wv
+            eff_pre_cwd = {**base["pre_cwd"], **(in_cwd if base_has_spread else {})}
+            fwd_opts = False
+            eff_opt_defaults = {}
+        else:
+            return None
+    return {
+        "kind": "runner",
+        "prefix": merged_prefix,
+        "pre_cwd": eff_pre_cwd,
+        "post_cwd": dict(base["post_cwd"]),
+        "variadic": False,
+        "has_opt_spread": fwd_opts,
+        "opt_defaults": eff_opt_defaults,
+        "cmd_default": cmd_default,
+        "src": fn_src,
+        "def_cwd": default_cwd,
+        "deps": deps,
+    }
+
+
+def _analyze_js_runner(fn_src, js_store, default_cwd, depth=0):
+    if (
+        depth > 3
+        or not isinstance(fn_src, str)
+        or "=>" not in fn_src
+        or _RE_REMOTE_EXEC.search(fn_src)
+        or _find_js_ident_call(fn_src, "store")[0] != -1
+    ):
+        return None
+    header, body = _split_top_level_arrow(fn_src)
+    if header is None:
+        return None
     h = header.strip()
-    if h.startswith("async"):
+    if h.startswith("async") and (len(h) == 5 or not (h[5].isalnum() or h[5] in ("_", "$"))):
         h = h[5:].strip()
-    if h.startswith("(") and h.endswith(")"):
-        h = h[1:-1].strip()
-    h_parts = _split_js_balanced(h, ",") if h else []
+    if h.startswith("("):
+        close_h, h_raw_parts = _split_js_call_args(h, 0)
+        if close_h != len(h) - 1 or h_raw_parts is None:
+            return None
+        h_parts = [p for p in h_raw_parts if p.strip()]
+    else:
+        h_parts = [h] if h else []
     if not h_parts:
         return None
     variadic = False
     params = []
-    for hp in h_parts:
+    cmd_default = None
+    opt_def_kind = "none"
+    opt_defaults = {}
+    for idx, hp in enumerate(h_parts):
+        if variadic:
+            return None
         p_str = hp.strip()
         if p_str.startswith("..."):
+            if idx != 0:
+                return None
+            p_name, p_def = _split_js_param_default(p_str[3:].strip())
+            if p_def is not None or not _RE_JS_IDENT.match(p_name):
+                return None
             variadic = True
-            p_str = p_str[3:].strip()
-        p_name = p_str.split("=", 1)[0].strip()
+            params.append(p_name)
+            continue
+        p_name, p_def = _split_js_param_default(p_str)
         if not _RE_JS_IDENT.match(p_name):
             return None
         params.append(p_name)
+        if p_def is not None:
+            if idx == 0:
+                if p_def == "undefined":
+                    cmd_default = None
+                else:
+                    dec_cmd = _decode_js_expr(p_def, js_store=js_store)
+                    if dec_cmd is None or not dec_cmd or _RE_REMOTE_EXEC.search(dec_cmd):
+                        return None
+                    cmd_default = dec_cmd
+            elif idx == 1:
+                if p_def == "undefined":
+                    opt_def_kind = "none"
+                elif (
+                    p_def in ("null", "true", "false")
+                    or p_def.isdigit()
+                    or _decode_js_expr(p_def, js_store=js_store) is not None
+                ):
+                    opt_def_kind = "empty"
+                elif p_def.startswith("{") and p_def.endswith("}"):
+                    d_props = _parse_js_object_props(p_def[1:-1], js_store=js_store)
+                    if d_props is None or "cmd" in d_props:
+                        return None
+                    for ck in ("workdir", "cwd"):
+                        if ck in d_props:
+                            wv = d_props[ck]
+                            if wv == _JS_NULL:
+                                opt_defaults[ck] = _JS_NULL
+                            else:
+                                _, ok_w = _resolve_cwd_value(wv, default_cwd)
+                                if not ok_w:
+                                    return None
+                                opt_defaults[ck] = wv
+                    opt_def_kind = "obj"
+                else:
+                    return None
+            else:
+                if not (
+                    p_def in ("undefined", "null", "true", "false")
+                    or p_def.isdigit()
+                    or _decode_js_expr(p_def, js_store=js_store) is not None
+                ):
+                    return None
     param = params[0]
     opt_param = params[1] if len(params) > 1 else None
     body_s = body.strip()
     deps = frozenset(m.group(2) for m in _RE_LOAD_ANY.finditer(fn_src))
 
-    b_trim = body_s[5:].lstrip() if body_s.startswith("await") and (len(body_s) == 5 or not (body_s[5].isalnum() or body_s[5] in ("_", "$"))) else body_s
-    if not variadic and b_trim.startswith("("):
+    m_iife = _RE_IIFE_PREAMBLE.match(body_s) if not variadic else None
+    b_trim = body_s[m_iife.end():] if m_iife else ""
+    if (
+        not variadic
+        and m_iife
+        and (not m_iife.group(1) or m_iife.group(1) not in params)
+        and not any(re.search(rf"\b{re.escape(p)}\b", body_s[:m_iife.end()]) for p in params)
+        and b_trim.startswith("(")
+    ):
         close_fn, _ = _split_js_call_args(b_trim, 0)
         if close_fn != -1 and "=>" in b_trim[1:close_fn]:
             after = _skip_js_ws_and_comments(b_trim, close_fn + 1)
@@ -709,29 +924,10 @@ def _analyze_js_runner(fn_src, js_store, default_cwd, depth=0):
                     added = _extract_runner_prefixed_expr(call_args[0], param, js_store)
                     if added is None:
                         return None
-                    merged_prefix = _validate_runner_prefix(base["prefix"] + added)
-                    if merged_prefix is None:
-                        return None
-                    fwd_opts = False
-                    if len(call_args) == 2:
-                        arg1 = call_args[1].strip()
-                        if opt_param and arg1 == opt_param:
-                            fwd_opts = bool(base.get("has_opt_spread"))
-                        elif not (arg1 in ("undefined", "null") or arg1.isdigit()):
-                            return None
-                    elif len(call_args) > 2:
-                        return None
-                    return {
-                        "kind": "runner",
-                        "prefix": merged_prefix,
-                        "pre_cwd": dict(base["pre_cwd"]),
-                        "post_cwd": dict(base["post_cwd"]),
-                        "variadic": False,
-                        "has_opt_spread": fwd_opts,
-                        "src": fn_src,
-                        "def_cwd": default_cwd,
-                        "deps": deps,
-                    }
+                    return _compose_delegated_runner(
+                        base, added, call_args, opt_param, opt_def_kind, opt_defaults,
+                        cmd_default, fn_src, default_cwd, deps, js_store,
+                    )
 
     if "tools.exec_command" in body_s:
         idx, paren_idx, code_before = _find_js_ident_call(body_s, "tools.exec_command")
@@ -739,15 +935,33 @@ def _analyze_js_runner(fn_src, js_store, default_cwd, depth=0):
             return None
         cmd_param = param
         is_variadic = False
-        if variadic and ".map(" in body_s:
-            mm = re.search(rf"\b{re.escape(param)}\.map\(\s*(?:async\s+)?(?:\(\s*)?([A-Za-z_$][\w$]*)", code_before)
-            if mm and not _RE_JS_BRANCH.search(code_before[:mm.start()]):
-                cmd_param = mm.group(1)
-                is_variadic = True
-            else:
+        if variadic:
+            if ".map(" not in body_s:
                 return None
-        elif _RE_JS_BRANCH.search(code_before):
-            return None
+            mm = re.search(rf"\b{re.escape(param)}\.map\(\s*(?:async\s+)?(\(\s*[A-Za-z_$][\w$]*\s*\)|[A-Za-z_$][\w$]*)", code_before)
+            if not mm:
+                return None
+            cmd_param = mm.group(1).strip("() \t\r\n")
+            pre_map = code_before[:mm.start()]
+            post_map = code_before[mm.end():]
+            m_pre = _RE_VARIADIC_PRE_MAP.match(pre_map)
+            m_post = _RE_VARIADIC_POST_MAP.match(post_map)
+            if (
+                not m_pre
+                or not m_post
+                or (m_post.group(1) and m_post.group(1) == cmd_param)
+                or re.search(rf"\b{re.escape(cmd_param)}\b", post_map)
+            ):
+                return None
+            is_variadic = True
+        else:
+            m_pre = _RE_DIRECT_PREAMBLE.match(code_before)
+            if (
+                not m_pre
+                or (m_pre.group(1) and m_pre.group(1) in params)
+                or any(re.search(rf"\b{re.escape(p)}\b", code_before) for p in params)
+            ):
+                return None
         obj_idx = _skip_js_ws_and_comments(body_s, paren_idx + 1)
         if obj_idx >= len(body_s) or body_s[obj_idx] != "{":
             return None
@@ -776,17 +990,20 @@ def _analyze_js_runner(fn_src, js_store, default_cwd, depth=0):
                     if wv == _JS_NULL:
                         dst_d[ck] = _JS_NULL
                     else:
-                        rw, ok_w = _resolve_cwd_value(wv, default_cwd)
+                        _, ok_w = _resolve_cwd_value(wv, default_cwd)
                         if not ok_w:
                             return None
-                        dst_d[ck] = rw
+                        dst_d[ck] = wv
+        has_spread = bool(raw_out.get("__TM_HAS_SPREAD__"))
         return {
             "kind": "runner",
             "prefix": prefix,
             "pre_cwd": pre_cwd,
             "post_cwd": post_cwd,
             "variadic": is_variadic,
-            "has_opt_spread": bool(raw_out.get("__TM_HAS_SPREAD__")),
+            "has_opt_spread": has_spread,
+            "opt_defaults": (dict(opt_defaults) if has_spread else {}),
+            "cmd_default": cmd_default,
             "src": fn_src,
             "def_cwd": default_cwd,
             "deps": deps,
@@ -794,14 +1011,27 @@ def _analyze_js_runner(fn_src, js_store, default_cwd, depth=0):
 
     if variadic:
         return None
-    dm = re.search(r"""eval\s*\(\s*load\s*\(\s*(['"])(.*?)\1\s*\)\s*\)""", body_s)
-    if not dm or _RE_JS_BRANCH.search(body_s[:dm.start()]):
+    e_idx, e_paren, e_before = _find_js_ident_call(body_s, "eval")
+    if e_idx == -1 or e_paren >= len(body_s) or body_s[e_paren] != "(":
         return None
-    base_key = dm.group(2)
+    m_pre = _RE_DIRECT_PREAMBLE.match(e_before)
+    if (
+        not m_pre
+        or (m_pre.group(1) and m_pre.group(1) in params)
+        or any(re.search(rf"\b{re.escape(p)}\b", e_before) for p in params)
+    ):
+        return None
+    close_e, e_args = _split_js_call_args(body_s, e_paren)
+    if close_e == -1 or not e_args or len(e_args) != 1:
+        return None
+    lm = _RE_LOAD_CALL.match(e_args[0].strip())
+    if not lm:
+        return None
+    base_key = lm.group(2)
     base = js_store.get(base_key)
     if not base or base.get("kind") != "runner" or base.get("variadic"):
         return None
-    after = _skip_js_ws_and_comments(body_s, dm.end())
+    after = _skip_js_ws_and_comments(body_s, close_e + 1)
     while after < len(body_s) and body_s[after] == ")":
         after = _skip_js_ws_and_comments(body_s, after + 1)
     if after >= len(body_s) or body_s[after] != "(":
@@ -815,42 +1045,47 @@ def _analyze_js_runner(fn_src, js_store, default_cwd, depth=0):
     added = _extract_runner_prefixed_expr(call_args[0], param, js_store)
     if added is None:
         return None
-    merged_prefix = _validate_runner_prefix(base["prefix"] + added)
-    if merged_prefix is None:
-        return None
-    fwd_opts = False
-    if len(call_args) == 2:
-        arg1 = call_args[1].strip()
-        if opt_param and arg1 == opt_param:
-            fwd_opts = bool(base.get("has_opt_spread"))
-        elif not (arg1 in ("undefined", "null") or arg1.isdigit()):
-            return None
-    elif len(call_args) > 2:
-        return None
-    return {
-        "kind": "runner",
-        "prefix": merged_prefix,
-        "pre_cwd": dict(base["pre_cwd"]),
-        "post_cwd": dict(base["post_cwd"]),
-        "variadic": False,
-        "has_opt_spread": fwd_opts,
-        "src": fn_src,
-        "def_cwd": default_cwd,
-        "deps": deps,
-    }
+    return _compose_delegated_runner(
+        base, added, call_args, opt_param, opt_def_kind, opt_defaults,
+        cmd_default, fn_src, default_cwd, deps, js_store,
+    )
 
 
 def _refresh_store_dependents(changed_key, js_store):
-    for rk in list(js_store.keys()):
-        rent = js_store.get(rk)
-        if not rent or rk == changed_key or rent.get("kind") != "runner":
-            continue
-        if changed_key in rent.get("deps", ()):
+    queue = [changed_key]
+    q_idx = 0
+    visits = {}
+    while q_idx < len(queue):
+        cur_k = queue[q_idx]
+        q_idx += 1
+        for rk in list(js_store.keys()):
+            rent = js_store.get(rk)
+            if not rent or rk == cur_k or rent.get("kind") not in ("runner", "pending_runner"):
+                continue
+            if cur_k not in rent.get("deps", ()):
+                continue
+            visits[rk] = visits.get(rk, 0) + 1
+            if visits[rk] > 8:
+                js_store.pop(rk, None)
+                queue.append(rk)
+                continue
+            was_runner = rent.get("kind") == "runner"
             re_r = _analyze_js_runner(rent.get("src"), js_store, rent.get("def_cwd"))
             if re_r:
                 js_store[rk] = re_r
+                queue.append(rk)
             else:
-                js_store.pop(rk, None)
+                if rent.get("deps"):
+                    js_store[rk] = {
+                        "kind": "pending_runner",
+                        "src": rent.get("src"),
+                        "def_cwd": rent.get("def_cwd"),
+                        "deps": rent.get("deps"),
+                    }
+                else:
+                    js_store.pop(rk, None)
+                if was_runner:
+                    queue.append(rk)
 
 
 def _update_js_store(js_src, js_store, default_cwd):
@@ -913,7 +1148,16 @@ def _update_js_store(js_src, js_store, default_cwd):
                             if runner:
                                 js_store[key_name] = runner
                             else:
-                                js_store.pop(key_name, None)
+                                r_deps = frozenset(m.group(2) for m in _RE_LOAD_ANY.finditer(dec_v))
+                                if r_deps:
+                                    js_store[key_name] = {
+                                        "kind": "pending_runner",
+                                        "src": dec_v,
+                                        "def_cwd": default_cwd,
+                                        "deps": r_deps,
+                                    }
+                                else:
+                                    js_store.pop(key_name, None)
                         elif "__TM_" not in dec_v:
                             js_store[key_name] = {"kind": "str", "val": dec_v}
                         else:
@@ -931,17 +1175,34 @@ def _update_js_store(js_src, js_store, default_cwd):
                         old_s = _decode_js_expr(r_parts[0], js_store=js_store)
                         new_s = _decode_js_expr(r_parts[1], js_store=js_store)
                         if old_s is not None and new_s is not None and not _RE_JS_SPECIAL_REPL.search(new_s):
-                            base_txt = ent.get("src") if ent["kind"] == "runner" else ent.get("val")
+                            base_txt = (
+                                ent.get("src")
+                                if ent["kind"] in ("runner", "pending_runner")
+                                else ent.get("val")
+                            )
                             if isinstance(base_txt, str):
                                 count_arg = 1 if method == "replace" else -1
                                 new_txt = base_txt.replace(old_s, new_s, count_arg)
                                 if "=>" in new_txt:
-                                    r_cwd = ent.get("def_cwd") if ent["kind"] == "runner" else default_cwd
+                                    r_cwd = (
+                                        ent.get("def_cwd")
+                                        if ent["kind"] in ("runner", "pending_runner")
+                                        else default_cwd
+                                    )
                                     runner = _analyze_js_runner(new_txt, js_store, r_cwd)
                                     if runner:
                                         js_store[key_name] = runner
                                     else:
-                                        js_store.pop(key_name, None)
+                                        r_deps = frozenset(m.group(2) for m in _RE_LOAD_ANY.finditer(new_txt))
+                                        if r_deps:
+                                            js_store[key_name] = {
+                                                "kind": "pending_runner",
+                                                "src": new_txt,
+                                                "def_cwd": r_cwd,
+                                                "deps": r_deps,
+                                            }
+                                        else:
+                                            js_store.pop(key_name, None)
                                 elif "__TM_" not in new_txt:
                                     js_store[key_name] = {"kind": "str", "val": new_txt}
                                 else:
@@ -960,11 +1221,15 @@ def _update_js_store(js_src, js_store, default_cwd):
     return did_touch
 
 
-def _collect_js_call_cwd_props(extra_args, default_cwd, js_store, has_opt_spread):
-    call_props = {}
+def _collect_js_call_cwd_props(extra_args, default_cwd, js_store, has_opt_spread, opt_defaults=None):
+    call_props = (
+        dict(opt_defaults or {})
+        if has_opt_spread and (not extra_args or extra_args[0].strip() in ("", "undefined"))
+        else {}
+    )
     for extra_idx, extra in enumerate(extra_args):
         s = extra.strip()
-        if not s or s in ("undefined", "null") or s.isdigit():
+        if not s or s in ("undefined", "null", "true", "false") or s.isdigit():
             continue
         if extra_idx == 0 and has_opt_spread and s.startswith("{") and s.endswith("}"):
             props = _parse_js_object_props(s[1:-1], js_store=js_store)
@@ -1099,10 +1364,15 @@ def _unwrap_shell_calls(cmd, default_cwd, js_store=None):
                                     sub_c = _decode_js_expr(carg, js_store=cur_store)
                                     if sub_c and not _RE_REMOTE_EXEC.search(sub_c):
                                         calls.append((runner["prefix"] + sub_c, eff_base_cwd))
-                        elif c_args:
-                            sub_c = _decode_js_expr(c_args[0], js_store=cur_store)
+                        elif c_args or runner.get("cmd_default"):
+                            sub_c = (
+                                runner.get("cmd_default")
+                                if (not c_args or c_args[0].strip() in ("", "undefined"))
+                                else _decode_js_expr(c_args[0], js_store=cur_store)
+                            )
                             call_props, ok_opts = _collect_js_call_cwd_props(
-                                c_args[1:], default_cwd, cur_store, bool(runner.get("has_opt_spread")),
+                                c_args[1:], default_cwd, cur_store,
+                                bool(runner.get("has_opt_spread")), runner.get("opt_defaults"),
                             )
                             if ok_opts and sub_c and not _RE_REMOTE_EXEC.search(sub_c):
                                 eff_cwd, ok_cwd = _resolve_merged_runner_cwd(
