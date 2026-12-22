@@ -273,7 +273,7 @@ def _measure_output_fallback(d, out_text, t, client, sid, call_key):
             ot = count_tokens(out_text)
             if ft is None or ot is None:
                 continue
-            st_tok = min(ot, 80)
+            st_tok = ot
             if ft > st_tok:
                 ref = key((sid, key(qdir_str)))
                 if record_auto_pair(
@@ -363,6 +363,9 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key):
                                 return True
     m = _RE_PRKIT_CMD.search(cmd)
     if m and out_text:
+        tail = re.split(r"[;|&\n]", cmd[m.end():], maxsplit=1)[0]
+        if re.search(r"(?:^|\s)--section(?:=|\s|$)", tail):
+            return False
         subcmd, repo, num_s = m.group(1), m.group(2).lower(), m.group(3)
         ledger = prkit_home / "ledger.db"
         if ledger.is_file():
@@ -578,16 +581,17 @@ def context(d, sid, t, model):
         d.execute("insert or replace into contexts values(?,?,?)", (sid, t, model))
 
 
-def identify(d, result, t, a, sid):
+def identify(d, result, t, a, sid, end_t=None):
     if isinstance(result, list):
         matched = False
         for item in result:
             if isinstance(item, dict):
-                if identify(d, item.get("text"), t, a, sid):
+                if identify(d, item.get("text"), t, a, sid, end_t=end_t):
                     matched = True
         return matched
     if not isinstance(result, str) or len(result) > 100000:
         return False
+    upper = max(t, end_t if end_t is not None else t) + 5
     matched = False
     for line in result.splitlines():
         line = line.strip()
@@ -597,7 +601,7 @@ def identify(d, result, t, a, sid):
         matches = d.execute(
             """select pair from attribution join pairs on pairs.rowid=pair
                  where digest=? and pairs.t between ? and ? and (client is null or client=?) and sid is null limit 2""",
-            (dig, t - 180, t + 5, a),
+            (dig, t - 180, upper, a),
         ).fetchall()
         if len(matches) == 1:
             d.execute(
@@ -608,7 +612,7 @@ def identify(d, result, t, a, sid):
         elif d.execute(
             """select 1 from attribution join pairs on pairs.rowid=pair
                  where digest=? and pairs.t between ? and ? limit 1""",
-            (dig, t - 180, t + 5),
+            (dig, t - 180, upper),
         ).fetchone():
             matched = True
     return matched
@@ -787,27 +791,38 @@ def logs(d, path, a, s, start, emit_usage=True):
                     s[prev_key] = cur
                     if prev == cur:
                         continue
-                    if prev is None or any(xv < yv for xv, yv in zip(cur, prev)):
+                    other_kind = "tc" if kind == "tur" else "tur"
+                    since_self_key = f"since_{kind}"
+                    since_other_key = f"since_{other_kind}"
+                    is_reset = prev is None or any(xv < yv for xv, yv in zip(cur, prev))
+                    if is_reset:
                         cand = [(last or u).get(k, 0) for k in names]
                         if any(type(v) is not int or v < 0 for v in cand) or cand[1] > cand[0]:
                             continue
                         delta = cand
                     else:
                         delta = [xv - yv for xv, yv in zip(cur, prev)]
-                        if isinstance(last, dict):
-                            last_vec = [last.get(k, 0) for k in names]
-                            if (
-                                all(type(v) is int and v >= 0 for v in last_vec)
-                                and last_vec[1] <= last_vec[0]
-                                and any(dv > lv for dv, lv in zip(delta, last_vec))
-                            ):
-                                # Reconcile when this stream skipped an intermediate turn
-                                # already recorded by the other cumulative counter format.
-                                delta = last_vec
-                    pair = s.get("pair_turn")
-                    if pair and pair[0] != kind and pair[2] == delta and abs(t - pair[1]) <= 5:
+                        since_self = s.get(since_self_key) or [0, 0, 0]
+                        if any(sv > 0 for sv in since_self):
+                            # Subtract only usage already recorded via the other stream
+                            # since this stream last advanced.
+                            ov = [min(dv, sv) for dv, sv in zip(delta, since_self)]
+                            rem = [dv - ov_i for dv, ov_i in zip(delta, ov)]
+                            if rem[1] <= rem[0]:
+                                delta = rem
+                                s[since_self_key] = [sv - ov_i for sv, ov_i in zip(since_self, ov)]
+                    if not any(delta):
                         s.pop("pair_turn", None)
                         continue
+                    pair = s.get("pair_turn")
+                    if is_reset and pair and pair[0] != kind and pair[2] == delta and abs(t - pair[1]) <= 5:
+                        s.pop("pair_turn", None)
+                        s[since_self_key] = [0, 0, 0]
+                        continue
+                    if is_reset:
+                        s[since_self_key] = [0, 0, 0]
+                    since_other = s.get(since_other_key) or [0, 0, 0]
+                    s[since_other_key] = [sv + dv for sv, dv in zip(since_other, delta)]
                     s["pair_turn"] = [kind, t, delta]
                     p, pt = s.pop("phase", ["other", 0])
                     if t >= start:
@@ -941,6 +956,18 @@ def ag(d, path, s, start, now, emit_usage=True):
                         ts_msg = dict(fields(f5[1]))
                         if isinstance(ts_msg.get(1), int):
                             st_ts = ts_msg[1]
+                    end_ts = st_ts
+                    for tk in (8, 7, 6):
+                        if tk in f5:
+                            try:
+                                cmsg = dict(fields(f5[tk]))
+                                if isinstance(cmsg.get(1), int) and cmsg[1] >= end_ts:
+                                    end_ts = cmsg[1]
+                                    break
+                            except (ValueError, IndexError, TypeError, AttributeError):
+                                continue
+                    if end_ts == st_ts:
+                        end_ts = max(st_ts, now)
                     tname = ""
                     targs = {}
                     if 4 in f5:
@@ -981,7 +1008,7 @@ def ag(d, path, s, start, now, emit_usage=True):
                         t10 = dict(fields(dict(fields(info[10]))[3]))
                         if isinstance(t10.get(4), (bytes, bytearray)):
                             full_term = t10[4].decode(errors="ignore")
-                    matched = identify(d, full_term or emitted, st_ts, "Antigravity", sid)
+                    matched = identify(d, full_term or emitted, st_ts, "Antigravity", sid, end_t=end_ts)
                     if not matched and encoder() is not None:
                         if tname == "read_file":
                             if any(k in targs for k in ("StartLine", "EndLine", "ByteOffset")):

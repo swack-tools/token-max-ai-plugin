@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as tmp:
     d.close()
 
 # Overlapping cumulative delta when one stream skips an intermediate turn
-# must reconcile using per-response usage rather than double-counting.
+# must reconcile using usage recorded by the other stream.
 with tempfile.TemporaryDirectory() as tmp:
     meter.B = Path(tmp)
     d = meter.connect()
@@ -78,6 +78,22 @@ with tempfile.TemporaryDirectory() as tmp:
     meter.logs(d, path, 'Codex', state, 0)
     assert meter.totals(d, 0) == (300, 150, 30), meter.totals(d, 0)
     assert d.execute('select count(*) from usage').fetchone()[0] == 3
+    d.close()
+
+# When an intermediate turn is missing from BOTH streams, retain the cumulative delta.
+with tempfile.TemporaryDirectory() as tmp:
+    meter.B = Path(tmp)
+    d = meter.connect()
+    path = meter.B / 'both_skipped.jsonl'
+    state = {}
+    lines = [
+        record(100, False, step=100, ts='2026-01-01T12:00:00Z'),
+        record(300, False, step=100, ts='2026-01-01T12:00:20Z'),
+    ]
+    path.write_text(''.join(lines))
+    meter.logs(d, path, 'Codex', state, 0)
+    assert meter.totals(d, 0) == (300, 150, 30), meter.totals(d, 0)
+    assert d.execute('select count(*) from usage').fetchone()[0] == 2
     d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)
 
@@ -285,5 +301,52 @@ with tempfile.TemporaryDirectory() as tmp:
     asid = meter.key(('Antigravity', ag_db.stem))
     agot = d.execute('select op, full, sent from pairs join attribution on pair=pairs.rowid where sid=?', (asid,)).fetchall()
     assert agot == [('focus-read', 100, 9)], agot
+
+    # quiet-monitor output over 80 tokens must record the full emitted count (no 80-token cap).
+    qdir = root / '.codex' / 'quiet-logs' / 'run1'
+    qdir.mkdir(parents=True)
+    (qdir / '1.out').write_text('logword ' * 1000)
+    q_out = f'logs={qdir} ' + ('preview ' * 120)
+    q_log = root / 'rollout-55555555-5555-5555-5555-555555555555.jsonl'
+    q_log.write_text(''.join(json.dumps(r) + chr(10) for r in [
+        {'timestamp': iso(t0), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'q1', 'output': q_out}},
+    ]))
+    meter.logs(d, q_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    qsid = meter.key(('Codex', '55555555-5555-5555-5555-555555555555'))
+    qgot = d.execute('select op, full, sent from pairs join attribution on pair=pairs.rowid where sid=?', (qsid,)).fetchall()
+    assert qgot == [('focus-read', 1000, 121)], qgot
+
+    # Section-only prkit show calls must be excluded from automatic comparisons.
+    ledger = prkit_home / 'ledger.db'
+    ldb = sqlite3.connect(ledger)
+    ldb.execute('create table records (id text primary key, data text)')
+    ldb.execute('insert into records values (?, ?)', ('github.com/acme/repo/42', json.dumps({'pr': {'body': 'word ' * 500}})))
+    ldb.commit()
+    ldb.close()
+    s_log = root / 'rollout-66666666-6666-6666-6666-666666666666.jsonl'
+    s_log.write_text(''.join(json.dumps(r) + chr(10) for r in [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 's1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'prkit show acme/repo 42 --section checks'})}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 's1', 'output': '{"total":0,"items":[]}'}},
+    ]))
+    meter.logs(d, s_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    ssid = meter.key(('Codex', '66666666-6666-6666-6666-666666666666'))
+    assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (ssid,)).fetchone()[0] == 0
+
+    # Antigravity wrapper reply written >5s after step start must match and avoid double-counting.
+    wrap_reply = '{"ok":true,"pr":42,"state":"OPEN"}'
+    cur = d.execute('insert into pairs values(?,?,?,?,?,?,?,?)', (t0 + 10, 'refresh', 'PR', None, 500, 10, 0, 1))
+    d.execute('insert into attribution values(?,?,?,?)', (cur.lastrowid, None, None, meter.key(wrap_reply)))
+    ag_wrap = root / 'ag_wrap.db'
+    adb2 = sqlite3.connect(ag_wrap)
+    adb2.execute('create table gen_metadata (idx integer primary key, data blob)')
+    adb2.execute('create table steps (idx integer primary key, step_type integer, step_payload blob)')
+    adb2.execute('insert into steps values (1, 132, ?)', (make_step(b'Done', wrap_reply.encode(), wrap_reply.encode()),))
+    adb2.commit()
+    adb2.close()
+    wsid = meter.key(('Antigravity', ag_wrap.stem))
+    meter.ag(d, ag_wrap, {}, t0 - 10, t0 + 20)
+    assert d.execute('select client, sid from attribution where pair=?', (cur.lastrowid,)).fetchone() == ('Antigravity', wsid)
+    assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (wsid,)).fetchone()[0] == 1
     d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)
