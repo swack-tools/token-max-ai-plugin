@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 290" width="920" height="290" role="img" aria-labelledby="title desc">
+  <title id="title">How Token Max works</title>
+  <desc id="desc">Four modules: Token Audit for report-only reviews, Token Focus for scoped code reads, PR Kit for multi-session GitHub PR coordination, and the optional macOS Menu Bar Meter.</desc>
+  <defs>
+    <style>
+      .bg { fill: #f6f5f1; }
+      .card { fill: #fffefa; stroke: #dcded4; stroke-width: 1.5; }
+      .title { font: 700 22px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #252923; }
+      .subtitle { font: 400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #666b61; }
+      .badge { font: 700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 1px; }
+      .card-title { font: 700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #252923; }
+      .body { font: 400 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #4a4f46; }
+      .mono { font: 500 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #252923; }
+      .pill { font: 600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="920" height="290" rx="14"/>
+  <rect x="0.75" y="0.75" width="918.5" height="288.5" rx="13.25" fill="none" stroke="#dcded4" stroke-width="1.5"/>
+
+  <text x="32" y="42" class="title">Token Max — Four tools, zero runtime hooks</text>
+  <text x="32" y="64" class="subtitle">Use in Claude, Codex, and Antigravity. Start in chat, then add local CLI tools or the menu bar meter when you need them.</text>
+
+  <!-- Card 1: Token Audit -->
+  <g transform="translate(32, 86)">
+    <rect class="card" width="202" height="174" rx="10"/>
+    <rect x="16" y="16" width="94" height="20" rx="4" fill="#f3e4e0"/>
+    <text x="24" y="30" class="badge" fill="#a63620">CHAT ONLY</text>
+    <text x="16" y="60" class="card-title">1. Token Audit</text>
+    <text x="16" y="82" class="body">Finds bloat, repeated</text>
+    <text x="16" y="99" class="body">reads, and oversized logs.</text>
+    <text x="16" y="116" class="body">Gives copyable fix prompts.</text>
+    <rect x="16" y="132" width="170" height="26" rx="5" fill="#eceee5"/>
+    <text x="25" y="149" class="mono">$token-audit</text>
+  </g>
+
+  <!-- Card 2: Token Focus -->
+  <g transform="translate(250, 86)">
+    <rect class="card" width="202" height="174" rx="10"/>
+    <rect x="16" y="16" width="94" height="20" rx="4" fill="#e2ead9"/>
+    <text x="24" y="30" class="badge" fill="#34502b">LOCAL CLI</text>
+    <text x="16" y="60" class="card-title">2. Token Focus</text>
+    <text x="16" y="82" class="body">Ranks search hits by file,</text>
+    <text x="16" y="99" class="body">reads numbered slices, and</text>
+    <text x="16" y="116" class="body">flags cache drops.</text>
+    <rect x="16" y="132" width="170" height="26" rx="5" fill="#eceee5"/>
+    <text x="25" y="149" class="mono">tm-focus read / search</text>
+  </g>
+
+  <!-- Card 3: PR Kit -->
+  <g transform="translate(468, 86)">
+    <rect class="card" width="202" height="174" rx="10"/>
+    <rect x="16" y="16" width="94" height="20" rx="4" fill="#dfecf2"/>
+    <text x="24" y="30" class="badge" fill="#175973">6 SKILLS</text>
+    <text x="16" y="60" class="card-title">3. PR Kit</text>
+    <text x="16" y="82" class="body">Pages long logs and shares</text>
+    <text x="16" y="99" class="body">one PR snapshot, watcher,</text>
+    <text x="16" y="116" class="body">and merge turn locally.</text>
+    <rect x="16" y="132" width="170" height="26" rx="5" fill="#eceee5"/>
+    <text x="25" y="149" class="mono">prkit read / watch</text>
+  </g>
+
+  <!-- Card 4: Menu Bar Meter -->
+  <g transform="translate(686, 86)">
+    <rect class="card" width="202" height="174" rx="10"/>
+    <rect x="16" y="16" width="108" height="20" rx="4" fill="#e6e3ef"/>
+    <text x="24" y="30" class="badge" fill="#594471">MACOS OPTIONAL</text>
+    <text x="16" y="60" class="card-title">4. Menu Bar App</text>
+    <text x="16" y="82" class="body">Shows 1h, 24h, and All</text>
+    <text x="16" y="99" class="body">stats offline from SQLite</text>
+    <text x="16" y="116" class="body">across all 3 clients.</text>
+    <rect x="16" y="132" width="170" height="26" rx="5" fill="#eceee5"/>
+    <text x="25" y="149" class="mono">Token Max.app  ≈14.8%</text>
+  </g>
+</svg>

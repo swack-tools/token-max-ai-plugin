@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Link the skill into user discovery; optionally install an old-client prompt."""
+"""Install the token-audit skill, PR Kit command and local reference pages."""
 import argparse
 import os
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'plugins/token-max'))
+import install_prkit
 
 
 def main():
@@ -13,6 +15,8 @@ def main():
     parser.add_argument('--skills-dir', type=Path, default=Path.home() / '.agents/skills')
     parser.add_argument('--codex-home', type=Path,
                         default=Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex'))))
+    parser.add_argument('--skip-prkit', action='store_true',
+                        help='Install only the audit skill and optional prompt')
     parser.add_argument('--legacy-prompt', action='store_true',
                         help='Also install /prompts:token-audit for clients retaining custom prompts')
     args = parser.parse_args()
@@ -28,6 +32,8 @@ def main():
         if args.legacy_prompt and (prompt.exists() or prompt.is_symlink()):
             if prompt.is_symlink() or not prompt.is_file() or prompt.read_text() != text:
                 raise ValueError(f'Refusing to replace existing prompt: {prompt}')
+        if not args.skip_prkit:
+            install_prkit.install()
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.is_symlink():
             target.symlink_to(source, target_is_directory=True)

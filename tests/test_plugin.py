@@ -69,6 +69,19 @@ class DistributionTests(unittest.TestCase):
                 result = invoke(plugin / "prkit_cli.py", "read", plugin / "skills/pr-state/SKILL.md",
                                 "--start", "2", "--end", "2")
                 self.assertIn("name: pr-state", json.loads(result.stdout)["text"])
+                installer = plugin / "install_prkit.py"
+                invoke(installer)
+                invoke(installer)
+                cli = home / ".local/bin/prkit"
+                version = subprocess.check_output([cli, "--version"], cwd=home, env=env, text=True)
+                self.assertIn("Made by swack-tools", version)
+                self.assertIn(json.loads((ROOT / "plugins/token-max/plugin.json").read_text())["version"], version)
+                self.assertTrue((home / ".local/share/man/man1/prkit.1").is_file())
+                self.assertTrue((home / ".local/share/tealdeer/pages/prkit.page.md").is_file())
+                invoke(installer, "--remove")
+                self.assertFalse(cli.is_symlink())
+                self.assertFalse((home / ".local/share/man/man1/prkit.1").is_symlink())
+                self.assertFalse((home / ".local/share/tealdeer/pages/prkit.page.md").is_symlink())
                 setup = plugin / "antigravity.py"
                 invoke(setup)
                 invoke(setup)

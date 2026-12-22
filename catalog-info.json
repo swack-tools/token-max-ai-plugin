@@ -160,7 +160,7 @@
           "mode": "section",
           "required": true,
           "heading_path": [
-            "Token Focus and the macOS menu bar"
+            "Use"
           ]
         },
         {
@@ -402,7 +402,7 @@
     },
     "codex": {
       "status": "documented",
-      "notes": "Invoke $token-audit in chat or use $pr-state with the local PR Kit runtime.",
+      "notes": "Invoke $token-audit in chat, $token-focus for scoped reads, or $pr-state with the local PR Kit runtime.",
       "sources": [
         {
           "path": "README.md",
@@ -417,6 +417,26 @@
           "mode": "section",
           "required": true,
           "heading_path": ["Use"]
+        },
+        {
+          "path": "site/index.html",
+          "format": "html",
+          "mode": "section",
+          "required": true,
+          "selector": "#install-and-run"
+        }
+      ]
+    },
+    "antigravity": {
+      "status": "documented",
+      "notes": "Run python3 plugins/token-max/antigravity.py from a stable checkout to link all eight skills into ~/.gemini/config/skills.",
+      "sources": [
+        {
+          "path": "README.md",
+          "format": "markdown",
+          "mode": "section",
+          "required": true,
+          "heading_path": ["Install"]
         },
         {
           "path": "site/index.html",

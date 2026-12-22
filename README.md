@@ -1,163 +1,183 @@
 # Token Max
 
-Token Max pairs a **report-only token audit** with **PR Kit**, six skills for reading long logs and coordinating GitHub pull requests across sessions. The default audit runs in chat without terminal setup. PR Kit uses a local Python helper. **Token Focus** narrows searches, reads and handoffs. An optional Swift menu bar app shows local usage and output reductions.
+Token Max helps your AI coding tools use fewer tokens without losing important details. It works with **Claude**, **Codex**, and **Antigravity**, and installs no background hooks or notification banners.
+
+**[Full documentation](https://token-max.swacktech.com)** · **[Benchmarks and evidence](https://token-max.swacktech.com/review.html)** · **[Install](#install)** · **[Menu bar app](#menu-bar-app)**
+
+![How Token Max works](site/assets/how-token-max-works.svg)
+
+## Benefits
+
+- **Find waste fast:** Run a report-only audit in chat to spot bloated instructions, repeated reads, and noisy logs. Each finding includes a copyable fix prompt.
+- **Read only what matters:** Search code with ranked file counts, inspect small line ranges, and page long build logs without dumping whole files into chat.
+- **Run parallel PR sessions:** Share one local snapshot, one watcher, and one merge turn across Claude, Codex, and Antigravity sessions.
+- **Stay private and silent:** Track token usage, cache drops, and tool-output savings offline on your machine. No API key, telemetry upload, or macOS notification banner is used.
+
+![Illustrative before and after context comparison for a fake acme/orbit-api PR #42 task](site/assets/before-after-context.svg)
+
+*All numbers in this README and its screenshots are fake sample scenarios. See [measured benchmarks and limits](https://token-max.swacktech.com/review.html).*
+
+## Menu bar app
+
+On macOS, the optional **Token Max** menu bar app tracks recent local activity across Claude, Codex, and Antigravity silently using offline SQLite counts.
+
+![Token Max macOS menu bar strip with fake sample data](site/assets/menubar-strip.png)
+
+Click the status item to switch between **1h**, **24h**, and **All**:
+
+<p align="center">
+  <img src="site/assets/menubar-dropdown.png" alt="Token Max macOS menu bar dropdown popover with fake sample data" width="420">
+</p>
+
+*Synthetic sample data shown for illustration only.*
+
+- **Tool output (`88.2%`):** Shows how much smaller compact replies were than the full output they replaced (`174,000` full → `20,500` emitted).
+- **All sessions · estimate (`14.82%`):** Compares avoided output tokens against total observed tokens, including cached input.
+- **By skill:** Breaks down savings for PR Kit, targeted reads, scoped searches, and context handoffs. Hover over a skill row to see per-client totals.
+- **Cache & context:** Flags large requests (`≥100k` input) and cache drops (`≥20k` input with zero cache reads after a hit), alongside model changes and idle gaps.
+
+Read the [menu bar math and privacy guide](https://token-max.swacktech.com/#menubar) for full details.
 
 ## Install
 
-- **Claude Desktop:** Customize → Plugins → Add → Add marketplace → enter
-  `swack-tools/token-max-ai-plugin`, then install **token-max**.
-- **Claude Code:** run these inside the chat:
-  ```text
-  /plugin marketplace add swack-tools/token-max-ai-plugin
-  /plugin install token-max@swack-tools
-  ```
-- **ChatGPT desktop app / Codex Desktop:** add the marketplace in the app:
-  1. Open **Settings → Plugins → Marketplace**.
-  2. Select **Add → Add plugin marketplace**.
-  3. For **Source**, enter `https://github.com/swack-tools/token-max-ai-plugin`.
-     The UI also accepts a Git URL or a local folder.
-  4. Leave **Sparse paths** empty. This repository keeps its Codex marketplace
-     manifest at `.agents/plugins/marketplace.json` in the repo root, so the
-     marketplace directory is the root.
-  5. Leave **Git ref** empty to use the default branch, or enter `main`.
-  6. Add the marketplace, then select **Token Max** from the marketplace and
-     install it. Start a new chat and invoke it with
-     `$token-audit Review this session and project.`
+Start with chat-only install, or add the local CLIs and silent macOS menu bar app when you want them. This repository provides a custom marketplace.
 
-  Adding a marketplace through these settings is a user-facing desktop UI flow.
-  A chat agent's model-facing plugin tools do not necessarily expose marketplace
-  registration or installation, so asking the agent to do those setup steps is
-  not a substitute for using Settings.
+### Claude Desktop
 
-- **Codex CLI (optional):** register the Git-backed marketplace separately:
-  ```sh
-  codex plugin marketplace add https://github.com/swack-tools/token-max-ai-plugin.git --ref main
-  ```
-  Codex CLI documents `codex plugin marketplace add` for Git-backed sources.
-  The command registers the marketplace; use the desktop Plugins UI to install
-  and test the plugin when working in the ChatGPT desktop app.
+1. Open **Customize → Plugins → Add → Add marketplace**.
+2. Enter `swack-tools/token-max-ai-plugin`.
+3. Install **token-max**.
 
-- **Antigravity** on macOS or Linux — from a stable checkout, run
-  `python3 plugins/token-max/antigravity.py` to link all eight skills under
-  `~/.gemini/config/skills`. Restart the client. Run the same command with
-  `--remove` before moving the checkout. Existing unrelated skills are preserved.
-  If a name conflicts, keep your current installation or resolve the overlap first.
+### Claude Code
 
-## Use
+Run these slash commands inside chat:
 
-- **Claude:** `/token-max:token-audit Review this session and project.`
-- **Codex:** `$token-audit Review this session and project.` Or choose the skill
-  from `/skills` where available.
+```text
+/plugin marketplace add swack-tools/token-max-ai-plugin
+/plugin install token-max@swack-tools
+```
 
-The report includes a copyable fix prompt per actionable finding. Ask “give me one
-combined fix prompt” to cover them all. Prompts are guidance; the audit never runs
-them. [Examples](https://token-max.swacktech.com/#fix-prompts).
+### Codex Desktop / ChatGPT app
 
-The report appears in chat; say “save the report” for a file. Select a project
-folder or attach relevant files in the app for project findings. Unavailable
-history or token counters are reported as unknown. Optional Codex collectors run
-internally only when requested and supported; no background hooks run.
+1. Open **Settings → Plugins → Marketplace**.
+2. Select **Add → Add plugin marketplace**.
+3. For **Source**, enter `https://github.com/swack-tools/token-max-ai-plugin`.
+4. Leave **Sparse paths** empty.
+5. Leave **Git ref** empty (or enter `main`).
+6. Add the marketplace, select **Token Max**, and install it.
 
-**[Full guide and plugin download](https://token-max.swacktech.com)** ·
-**[Evidence, benchmarks and limitations](https://token-max.swacktech.com/review.html)**
+> Use the desktop **Settings** UI to register the marketplace. Chat-side plugin tools might not expose marketplace setup.
 
-This repository supplies a custom marketplace; it is not an official-directory
-listing. Maintainer tests and packaging instructions are on the website.
-
-
-## Token Focus and the macOS menu bar
-
-Try `$token-focus Find references to setup in this project.` The skill works across repositories in Codex, Claude Code and Antigravity. Without tracking, run `python3 plugins/token-max/skills/token-focus/scripts/focus.py search setup .` from this checkout. Use Python 3.10+ and ripgrep. Search returns ranked file counts. Read and handoff extract numbered lines from a file or existing notes. Follow cursors or inspect the source for full coverage. Text inputs and search results are limited to 1 MiB.
-
-The [optional meter](plugins/token-max/meter/README.md) needs macOS 14+, Swift 6 command line tools and Python 3.12+ with venv and pip. From this checkout run
+**Codex CLI (optional):**
 
 ```sh
-python3 plugins/token-max/meter/setup_meter.py prepare
-python3 plugins/token-max/meter/setup_meter.py start
-~/.local/bin/tm-focus search setup .
-~/.local/bin/tm-focus read README.md --match Benchmarks
-~/.local/bin/tm-focus handoff README.md --start 1 --end 8
+codex plugin marketplace add https://github.com/swack-tools/token-max-ai-plugin.git --ref main
+```
+
+### Antigravity
+
+From a stable checkout on macOS or Linux, link all eight skills into `~/.gemini/config/skills`:
+
+```sh
+python3 plugins/token-max/antigravity.py
+```
+
+Restart Antigravity after installing. Run the same command with `--remove` before moving the checkout. Existing unrelated skills are preserved.
+
+### PR Kit CLI (`prkit`)
+
+Requires Python 3.10+ on macOS or Linux. From a stable checkout (or an extracted plugin ZIP), install `prkit`, its manual, and its Tealdeer page:
+
+```sh
+python3 plugins/token-max/install_prkit.py
+export PATH="$HOME/.local/bin:$PATH"
+prkit --version
+man prkit
+tldr prkit
+```
+
+Pass `--remove` to unlink only this copy's command and help pages.
+
+### macOS menu bar app and local meter (optional)
+
+Requires macOS 14+ with Swift 6 command line tools, Python 3.12+ (with `venv` and `pip`), and `ripgrep` on `PATH`. From the unpacked plugin directory (`plugins/token-max`):
+
+```sh
+python3 meter/setup_meter.py prepare
+python3 meter/setup_meter.py start
 ~/.local/bin/tm-focus status
 ```
 
-Prepare downloads the tokenizer and builds locally. Start enables two login agents for the app and a silent incremental scan every minute. No notifications. To stop both run `python3 plugins/token-max/meter/setup_meter.py stop`. Explicit helper calls can still record comparisons. See the meter guide for removal, storage and coverage.
+`prepare` creates a private copy at `~/.local/share/token-max-meter`, installs `tiktoken 0.14.0` and `o200k_base` once, builds `~/Applications/Token Max.app`, and creates `tm-focus`, `tm-prkit`, and `token-meter` under `~/.local/bin`. `start` enables two silent login agents (viewer and once-per-minute background scan). No macOS notifications are sent. Run `python3 meter/setup_meter.py stop` to remove the login agents. See [meter setup and removal](plugins/token-max/meter/README.md).
 
-For automatic use, add this to your global agent instructions if desired.
+## Use
 
-> Use token-focus for broad searches, excerpts and handoffs. Prefer ~/.local/bin/tm-focus and ~/.local/bin/tm-prkit when installed. Check status only at large task boundaries. Verify full coverage when necessary.
+These examples use a fake project called `acme/orbit-api`.
 
-Click the hourly estimate for 1h, 24h or all-time usage by harness and model. Tool reductions compare full text with emitted output using o200k. Repeat reads of identical content within a 15-minute Focus group pay only additional output. The session estimate divides attributed reductions by logged input and output plus those reductions, assuming full text would have entered context once. Cached reads count once. Missing logs and attribution limit coverage. Cache drops and large requests are diagnostics only. Neither percentage predicts your bill.
+### Audit a session in chat
 
-## Benchmarks for 0.6.0
+- **Claude:** `/token-max:token-audit Review this session and project.`
+- **Codex:** `$token-audit Review this session and project.`
+- **Antigravity:** Ask for `token-audit` by name on the current session and workspace.
 
-The [collector](https://token-max.swacktech.com/review.html#benchmark) preserves
-a short error reference in all four synthetic logs. The [PR Kit benchmark](https://token-max.swacktech.com/review.html#pr-kit-benchmark)
-counts the skill and two replies for a known error. On the 2,001-line fixture
-that takes 354 text tokens versus 14,006 for one full read. On one line the
-same procedure takes 361 versus 6. These counts exclude model reasoning and
-tool framing. Whole-task cost and quality remain unmeasured.
+Each actionable finding includes a copyable fix prompt. Ask *"give me one combined fix prompt"* to merge them. Audits never edit files or run commands on their own. See [fix prompt examples](https://token-max.swacktech.com/#fix-prompts).
 
-The historical 0.5.0 [anonymized session replay](https://token-max.swacktech.com/review.html#session-replay)
-models paging for 52,596 recorded PR workflow replies. It shows how savings
-depend on how often the first page is enough, including the overhead when
-readers need every page.
+### Scope searches and reads (`tm-focus`)
+
+```sh
+tm-focus search 'dispatch_job' src
+tm-focus read src/router.py --match 'def dispatch_job' --radius 12
+tm-focus handoff NOTES.md --match 'Current task' --radius 15
+tm-focus status
+```
+
+Use `tm-focus` (installed by `setup_meter.py`) for metered lookups, or run `python3 plugins/token-max/skills/token-focus/scripts/focus.py` directly without the meter. Read the [Token Focus guide](https://token-max.swacktech.com/#token-focus).
 
 ## PR Kit
 
-Use a local execution environment with Python 3.10+ on macOS or Linux. For remote reads, authenticate the GitHub CLI for the intended host and account. Chat-only clients can still run the default audit. No extra CLI installation is required.
+PR Kit bundles six skills for long build logs and multi-session GitHub PR work. GitHub access is **read-only** through your authenticated `gh` CLI.
 
-Try `$pr-state Check owner/repo PR 42 and report blockers.` in Codex or
-`/token-max:pr-state Check owner/repo PR 42 and report blockers.` in Claude Code.
-In Antigravity ask for the skill by name. For automatic routing, add this short rule to your project or personal instructions.
+![Multi-session PR coordination diagram for fake acme/orbit-api PR #42](site/assets/multi-session-pr-flow.svg)
 
-> Use compact-read for long logs, pr-state for GitHub PR work, pr-watch while waiting and review-delta before requesting review. Use session-handoff for transfers and merge-coordinator for authorized integration. Respect repository policy and user approval.
-
-| Skill | Result |
+| Skill | What it does |
 | --- | --- |
-| compact-read | Numbered excerpts, a byte cursor and a reusable content handle |
-| pr-state | A local board and a shared snapshot of head, base, checks, threads and owner |
-| pr-watch | One observer per PR with bounded backoff and output on change |
-| review-delta | Current-head reviews, older signals and local request reservations |
-| session-handoff | A checkpoint or agreed owner transfer tied to observed evidence |
-| merge-coordinator | One local integration turn per repository and target branch |
+| `compact-read` | Returns numbered log excerpts, a byte cursor, and a reusable `@hash` handle |
+| `pr-state` | Shares a local board and snapshot of head, base, checks, threads, and owner |
+| `pr-watch` | Runs one polling observer per PR and exits only when evidence changes |
+| `review-delta` | Separates current-head reviews from older signals and reserves manual requests |
+| `session-handoff` | Saves a checkpoint or agreed ownership transfer tied to observed evidence |
+| `merge-coordinator` | Serializes one local integration turn per repository and target branch |
 
-From the checkout, replace the example repository and PR with your own.
+Try a fake PR workflow (use `tm-prkit` instead of `prkit` to record meter comparisons):
 
 ```sh
-python3 plugins/token-max/prkit_cli.py read build.log --match 'error'
-python3 plugins/token-max/prkit_cli.py refresh owner/repo 42
-python3 plugins/token-max/prkit_cli.py board owner/repo
-python3 plugins/token-max/prkit_cli.py delta owner/repo 42
+prkit read build.log --match 'ERROR:'
+prkit refresh acme/orbit-api 42
+prkit board acme/orbit-api
+prkit delta acme/orbit-api 42
 ```
 
-Only the agreed opener should claim the PR. Other sessions reuse cached state.
-Run CI and review in parallel where permitted. Watch returns 0 on change or closure,
-124 when the window expires and 2 on error. Resume monitoring after timeouts.
-Inspect the actual App verdict and unresolved threads. Reserve before a permitted
-manual request and reconcile uncertain sends. A reservation sends nothing.
+For automatic routing, add this rule to your project or personal instructions:
 
-Before integration verify mandatory job names, review coverage and repository rules.
-Supply each mandatory job with `--check`. A turn requires successful checks.
-Review proof is an owner attestation. Always recheck live head and target, use a
-remote race guard, verify the result and release the turn even after failure.
-Turns survive crashes. Confirm the holder has stopped before recovering a turn.
-The helper never posts, pushes, merges or deploys.
+> Use `token-focus` for scoped code lookups, `compact-read` for long logs, `pr-state` for GitHub PR work, `pr-watch` while waiting, and `review-delta` before requesting review. Use `session-handoff` for transfers and `merge-coordinator` for authorized integration. Respect repository policy and user approval.
 
-Use one coordination host. Cooperating sessions share private snapshots, notes
-and PR metadata under `~/.local/state/prkit` or a private `PRKIT_HOME` (0700).
-Actor labels rely on cooperation. Avoid secret files. Uninstalling leaves
-evidence in place. Remove old pages only after other sessions release their handles.
+See the [full PR Kit workflow and limits](https://token-max.swacktech.com/#pr-kit).
+
+## Documentation
+
+- **[Full guide](https://token-max.swacktech.com):** Install options, Token Focus, PR Kit, silent menu bar app, privacy rules, and troubleshooting.
+- **[Benchmarks & evidence](https://token-max.swacktech.com/review.html):** Synthetic collector and PR Kit benchmarks, anonymized session replay, research links, and known limits.
+- **[Menu bar & meter reference](plugins/token-max/meter/README.md):** Setup, stop, removal, and metric formulas.
+- **[Local manual](plugins/token-max/docs/prkit.1):** Available after installing `prkit` via `man prkit` and `tldr prkit`.
 
 ## Maintainer checks
 
-Install `requirements-catalog.txt` and `tiktoken==0.14.0` in an isolated Python environment. Run these checks
-from the repository root with all intended distribution files staged.
+Install `requirements-catalog.txt` and `tiktoken==0.14.0` in an isolated `.venv`, stage intended distribution files, and run from the repository root:
 
 ```sh
 python3 scripts/check_catalog_info.py
 python3 scripts/benchmark.py --output site/benchmark.txt
 python3 scripts/benchmark_prkit.py --output site/benchmark-prkit.txt
-git diff -- site/benchmark*.txt
 python3 -m unittest discover -s tests
 git archive --format=zip "$(git write-tree):plugins/token-max" > site/token-max.zip
 python3 scripts/check_site.py
@@ -165,23 +185,4 @@ node --check site/site.js
 python3 scripts/package_release.py "$(mktemp -d)"
 ```
 
-Review catalog examples, platform evidence and selectors when capabilities change.
-Keep the schema pinned. For an approved schema update, copy the reviewed version
-into `.github/schemas/` and update its digest and commit in the validator.
-CI validates the sidecar. Keep changelog null while GitHub releases supply notes.
-Release from a reviewed main commit with a matching version tag.
-
-By default a version tag publishes automatically and requests a marketplace refresh.
-To publish under your own account, prefix the signed tag subject with `[manual] `
-(for example, `git tag -s vX.Y.Z -m '[manual] Token Max X.Y.Z'`). Push the tag,
-wait for **Release plugin archives**, then use that run's ID and the matching tag
-with a verified maintainer account from the repository root.
-
-```sh
-assets=$(mktemp -d)
-gh run download "$run_id" -n release-assets -D "$assets" &&
-  (cd "$assets" && shasum -a 256 -c SHA256SUMS) &&
-  gh release create "$tag" --verify-tag --generate-notes "$assets"/*.zip "$assets/SHA256SUMS" &&
-  gh workflow run pages.yml -R swack-tools/ai-plugin-marketplace --ref main \
-    -f plugin_repository=swack-tools/token-max-ai-plugin -f plugin_tag="$tag"
-```
+See [release and GitHub Pages instructions](https://token-max.swacktech.com/#hosting) for signed tag publishing and deployment setup.

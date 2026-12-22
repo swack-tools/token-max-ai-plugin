@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 310" width="920" height="310" role="img" aria-labelledby="title desc">
+  <title id="title">Multi-session PR coordination with PR Kit</title>
+  <desc id="desc">Three coding sessions (Claude, Codex, and Antigravity) share one local PR Kit state store on your machine while one observer performs read-only GitHub CLI polls.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#666b61"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#175973"/>
+    </marker>
+    <style>
+      .bg { fill: #f6f5f1; }
+      .box { fill: #fffefa; stroke: #dcded4; stroke-width: 1.5; }
+      .store { fill: #e9f2f5; stroke: #175973; stroke-width: 1.75; }
+      .gh { fill: #eceee5; stroke: #7b8274; stroke-width: 1.5; stroke-dasharray: 4 3; }
+      .title { font: 700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #252923; }
+      .subtitle { font: 400 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #666b61; }
+      .h { font: 700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #252923; }
+      .p { font: 400 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #4a4f46; }
+      .mono { font: 600 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #175973; }
+      .tag { font: 700 10px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.7px; }
+      .edge { stroke: #666b61; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+      .edge-teal { stroke: #175973; stroke-width: 1.75; fill: none; marker-end: url(#arrow-teal); }
+      .edge-label { font: 500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #4a4f46; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="920" height="310" rx="14"/>
+  <rect x="0.75" y="0.75" width="918.5" height="308.5" rx="13.25" fill="none" stroke="#dcded4" stroke-width="1.5"/>
+
+  <text x="32" y="40" class="title">One PR, one observer — acme/orbit-api PR #42</text>
+  <text x="32" y="61" class="subtitle">Sessions stay parallel and read the same local snapshot. Only the final update to main takes a short local turn.</text>
+
+  <!-- Left column: 3 client sessions -->
+  <g transform="translate(32, 84)">
+    <rect class="box" width="218" height="60" rx="9"/>
+    <rect x="14" y="12" width="66" height="17" rx="3" fill="#f3e4e0"/>
+    <text x="21" y="24" class="tag" fill="#a63620">OWNER</text>
+    <text x="88" y="25" class="h">Codex (dev-alpha)</text>
+    <text x="14" y="46" class="p">Runs claim, watch &amp; turn</text>
+  </g>
+
+  <g transform="translate(32, 156)">
+    <rect class="box" width="218" height="60" rx="9"/>
+    <rect x="14" y="12" width="66" height="17" rx="3" fill="#e2ead9"/>
+    <text x="21" y="24" class="tag" fill="#34502b">READER</text>
+    <text x="88" y="25" class="h">Claude (dev-beta)</text>
+    <text x="14" y="46" class="p">Reuses board &amp; show snapshot</text>
+  </g>
+
+  <g transform="translate(32, 228)">
+    <rect class="box" width="218" height="60" rx="9"/>
+    <rect x="14" y="12" width="66" height="17" rx="3" fill="#e6e3ef"/>
+    <text x="21" y="24" class="tag" fill="#594471">READER</text>
+    <text x="88" y="25" class="h">Antigravity</text>
+    <text x="14" y="46" class="p">Checks delta &amp; handoff notes</text>
+  </g>
+
+  <!-- Arrows from sessions to local store -->
+  <path d="M 250 114 L 352 142" class="edge-teal"/>
+  <text x="266" y="114" class="edge-label">1 observer</text>
+  <path d="M 250 186 L 352 186" class="edge"/>
+  <text x="266" y="179" class="edge-label">read cache</text>
+  <path d="M 250 258 L 352 228" class="edge"/>
+  <text x="266" y="256" class="edge-label">read cache</text>
+
+  <!-- Center: Local PR Kit store -->
+  <g transform="translate(356, 94)">
+    <rect class="store" width="290" height="184" rx="12"/>
+    <text x="18" y="28" class="tag" fill="#175973">LOCAL STATE · MODE 0700</text>
+    <text x="18" y="51" class="mono">~/.local/state/prkit</text>
+    <line x1="18" y1="64" x2="272" y2="64" stroke="#bfd6de" stroke-width="1"/>
+    <text x="18" y="86" class="p">• PR #42 snapshot (head, base, checks)</text>
+    <text x="18" y="107" class="p">• Single owner + watcher lease</text>
+    <text x="18" y="128" class="p">• Review request reservations</text>
+    <text x="18" y="149" class="p">• Saved log pages (@hash)</text>
+    <text x="18" y="170" class="p">• One merge turn per repo / branch</text>
+  </g>
+
+  <!-- Arrow from store to GitHub -->
+  <path d="M 646 186 L 722 186" class="edge-teal"/>
+  <text x="652" y="175" class="edge-label">read-only</text>
+
+  <!-- Right: GitHub CLI -->
+  <g transform="translate(726, 114)">
+    <rect class="gh" width="162" height="144" rx="10"/>
+    <text x="16" y="28" class="tag" fill="#4a4f46">REMOTE</text>
+    <text x="16" y="52" class="h">GitHub via gh</text>
+    <text x="16" y="76" class="p">Checks &amp; CI runs</text>
+    <text x="16" y="95" class="p">Reviews &amp; threads</text>
+    <text x="16" y="114" class="p">Head / base SHA</text>
+    <text x="16" y="133" class="tag" fill="#a63620">NEVER WRITES</text>
+  </g>
+</svg>

@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+from pathlib import Path
 import sqlite3
 import subprocess
 import sys
@@ -8,8 +9,31 @@ import sys
 from . import compact, github, store
 
 
+def version():
+    plugin = Path(__file__).resolve().parents[1]
+    manifest = plugin / "plugin.json"
+    if not manifest.is_file():
+        manifest = plugin / ".claude-plugin/plugin.json"
+    return json.loads(manifest.read_text(encoding="utf-8"))["version"]
+
+
 def parser():
-    p = argparse.ArgumentParser(prog="prkit")
+    banner = f"prkit {version()} (Token Max) · Made by swack-tools"
+    p = argparse.ArgumentParser(
+        prog="prkit",
+        usage="%(prog)s [-h] [-V] COMMAND ...",
+        description=f"{banner}\nRead log excerpts and coordinate GitHub pull requests across sessions.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  prkit read build.log --match 'error'
+  prkit refresh owner/repo 42
+  prkit show owner/repo 42 --section checks
+
+File excerpts and PR data persist locally. Avoid reading secrets.
+Use prkit COMMAND --help for options, man prkit for details or tldr prkit for examples.
+https://github.com/swack-tools/token-max-ai-plugin""",
+    )
+    p.add_argument("-V", "--version", action="version", version=banner)
     subs = p.add_subparsers(dest="op", required=True)
     board = subs.add_parser(
         "board", help="list locally observed open PRs and held turns"

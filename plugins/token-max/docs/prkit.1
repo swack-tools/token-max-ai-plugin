@@ -1,0 +1,73 @@
+.TH PRKIT 1 "December 21, 2026" "Token Max" "User Commands"
+.SH NAME
+prkit \- read log excerpts and coordinate GitHub pull requests across sessions
+.SH SYNOPSIS
+.B prkit
+.RB [ \-h " | " \-\-version ]
+.br
+.B prkit
+.I command
+.RI [ arguments ]
+.SH DESCRIPTION
+PR Kit is part of Token Max, made by swack-tools.
+It prints JSON for successful data requests.
+GitHub queries use the authenticated GitHub CLI and are read-only.
+Coordination records are local to sessions sharing the same state directory.
+.SH COMMANDS
+.TP
+.B read
+Show numbered lines from a UTF-8 file
+or continue a saved excerpt with an @handle.
+Avoid sensitive files because snapshots persist locally.
+.TP
+.B refresh
+Fetch pull request data for an owner/repo and pull request number.
+.TP
+.BR show ", " board
+Inspect a saved pull request or list locally observed pull requests.
+.TP
+.BR claim ", " handoff
+Record the session responsible for a pull request or transfer ownership.
+.TP
+.B watch
+Wait for a change to a saved version or a deadline.
+.TP
+.BR delta ", " reserve ", " cancel-reservation
+Check review activity and coordinate manual review requests.
+Reservations do not send requests.
+.TP
+.BR turn ", " release
+Coordinate the final update to a target branch.
+These commands do not merge pull requests.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage. Use this after a command for its options.
+.TP
+.BR \-V ", " \-\-version
+Show the Token Max version and attribution.
+.SH EXAMPLES
+.nf
+prkit read build.log \-\-match 'error'
+prkit read build.log \-\-start 40 \-\-end 95
+prkit refresh owner/repo 42
+prkit show owner/repo 42 \-\-section checks
+prkit board owner/repo
+prkit watch \-\-help
+.fi
+.SH ENVIRONMENT
+.B PRKIT_HOME
+overrides the private state directory, which defaults to
+.IR ~/.local/state/prkit .
+Keep its permissions at 0700.
+Removing the command leaves snapshots and notes in place.
+.SH EXIT STATUS
+The watch command returns 0 on change and 124 on timeout.
+Invalid arguments and handled errors return 2.
+.SH AUTHORS
+Made by swack-tools as part of Token Max.
+.br
+https://github.com/swack-tools/token-max-ai-plugin
+.SH SEE ALSO
+.BR gh (1),
+.BR tldr (1)
