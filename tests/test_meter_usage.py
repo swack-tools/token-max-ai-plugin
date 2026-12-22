@@ -348,5 +348,53 @@ with tempfile.TemporaryDirectory() as tmp:
     meter.ag(d, ag_wrap, {}, t0 - 10, t0 + 20)
     assert d.execute('select client, sid from attribution where pair=?', (cur.lastrowid,)).fetchone() == ('Antigravity', wsid)
     assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (wsid,)).fetchone()[0] == 1
+
+    # Mixed tm-prkit read (raw session ID ref) followed by plain prkit continuation page.
+    mix_raw = '77777777-7777-7777-7777-777777777777'
+    mix_sid = meter.key(('Codex', mix_raw))
+    mh = 'b' * 64
+    wrap_ref = meter.key((mix_raw, mh))
+    d.execute('insert into pairs values(?,?,?,?,?,?,?,?)', (t0, 'read', 'CI', wrap_ref, 300, 20, 1, 1))
+    mp1 = json.dumps({'handle': '@' + mh, 'offset': 20, 'next': None, 'bytes': 100})
+    mix_log = root / f'rollout-{mix_raw}.jsonl'
+    mix_log.write_text(''.join(json.dumps(r) + chr(10) for r in [
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'mx1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': f'prkit read @{mh} --offset 20'})}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'mx1', 'output': mp1}},
+    ]))
+    meter.logs(d, mix_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    mgot = d.execute("select op, phase, full, sent from pairs where ref=? order by rowid", (wrap_ref,)).fetchall()
+    assert mgot == [('read', 'CI', 300, 20), ('page', 'CI', 0, 8)], mgot
+
+    # Shell loop repeating head must not synthesize a single slice saving.
+    loop_file = root / 'loop_sample.py'
+    loop_file.write_text(''.join(f'l{i} w1 w2 w3 w4\\n' for i in range(1, 101)))
+    loop_log = root / 'rollout-88888888-8888-8888-8888-888888888888.jsonl'
+    loop_log.write_text(''.join(json.dumps(r) + chr(10) for r in [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'lp1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'for i in 1 2 3; do head -n 10 loop_sample.py; done'})}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'lp1', 'output': 'w ' * 150}},
+    ]))
+    meter.logs(d, loop_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    lsid = meter.key(('Codex', '88888888-8888-8888-8888-888888888888'))
+    assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (lsid,)).fetchone()[0] == 0
+
+    # Incremental pre-pass must stay bounded (cwd_off integer only, no full-prefix rescan).
+    big_prefix = root / 'rollout-99999999-9999-9999-9999-999999999999.jsonl'
+    pad_lines = [
+        json.dumps({'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}}),
+        *[json.dumps({'timestamp': iso(t0), 'type': 'note', 'payload': 'x' * 500}) for _ in range(700)],
+    ]
+    big_prefix.write_text(chr(10).join(pad_lines) + chr(10))
+    inc_state = {}
+    meter.logs(d, big_prefix, 'Codex', inc_state, t0 - 10, emit_usage=False)
+    assert type(inc_state.get('cwd_off')) is int and inc_state['cwd_off'] == 0
+    assert str(root) not in json.dumps(inc_state)
+    with big_prefix.open('a') as fh:
+        fh.write(json.dumps({'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'bp1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': "sed -n '1,3p' loop_sample.py"})}}) + chr(10))
+        fh.write(json.dumps({'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'bp1', 'output': 'l1'}}) + chr(10))
+    meter.logs(d, big_prefix, 'Codex', inc_state, t0 - 10, emit_usage=False)
+    bpsid = meter.key(('Codex', '99999999-9999-9999-9999-999999999999'))
+    bpgot = d.execute('select op, full, sent from pairs join attribution on pair=pairs.rowid where sid=?', (bpsid,)).fetchall()
+    assert bpgot == [('focus-read', 500, 15)], bpgot
     d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)

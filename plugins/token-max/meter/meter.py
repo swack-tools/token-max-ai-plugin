@@ -20,6 +20,7 @@ _RE_RG_GREP = re.compile(r"""(?<!\|)[ \t]*\b(rg|grep)\b([^;|&\n`]+)""")
 _RE_QUIET_LOG = re.compile(r"logs=(/[^\s\"'\\]+/\.codex/quiet-logs/[^\s\"'\\]+)")
 _RE_TRUNC_JSON = re.compile(r'"original_token_count"\s*:\s*(\d+)\s*,\s*"output"\s*:\s*"((?:\\.|[^"\\])*)"')
 _RE_TRUNC_WARN = re.compile(r"Warning: truncated output \(original token count: (\d+)\)")
+_RE_SHELL_LOOP = re.compile(r"(?:^|[;&|(\n])[ \t]*(?:for|while|until)[ \t]+|\bdo\b[ \t]*[;\n]|\bdone\b")
 _RE_PRKIT_CMD = re.compile(r"(?:prkit(?:_cli\.py)?|-m[ \t]+prkit)[ \t]+(show|refresh|delta|watch|turn)[ \t]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)[ \t]+(\d+)")
 _SKIP_ASSIGN_KEYS = frozenset({"cmd", "max_output_tokens", "yield_time_ms", "session_id", "offset", "limit", "radius"})
 
@@ -313,7 +314,7 @@ def _measure_output_fallback(d, out_text, t, client, sid, call_key):
     return recorded
 
 
-def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key):
+def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid=None):
     prkit_home = Path(os.environ.get("PRKIT_HOME", H / ".local/state/prkit"))
     if out_text:
         for line in out_text.splitlines():
@@ -332,7 +333,9 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key):
                 and re.fullmatch(r"@[0-9a-f]{64}", obj["handle"])
             ):
                 h = obj["handle"][1:]
-                ref = key((sid, h))
+                # Match bridge.py's raw-session-ID reference scheme so mixed
+                # tm-prkit / plain prkit pagination shares one comparison chain.
+                primary_ref = key((raw_sid, h))
                 if obj["offset"] == 0:
                     body, _ = read_local_text(str(prkit_home / "pages" / h))
                     if body is None:
@@ -344,21 +347,27 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key):
                         p = phase(cmd + " " + body[:2048])
                         if record_auto_pair(
                             d, t, "read", p, client, sid,
-                            (call_key, "prkit-read", h), full_tok, sent_tok, ref=ref,
+                            (call_key, "prkit-read", h), full_tok, sent_tok, ref=primary_ref,
                         ):
                             return True
                 elif obj["offset"] > 0:
-                    row = d.execute(
-                        "select phase from pairs where ref=? and op='read' order by rowid desc limit 1",
-                        (ref,),
-                    ).fetchone()
+                    row = None
+                    matched_ref = primary_ref
+                    for cand_ref in (primary_ref, key((None, h))):
+                        row = d.execute(
+                            "select phase from pairs where ref=? and op='read' order by rowid desc limit 1",
+                            (cand_ref,),
+                        ).fetchone()
+                        if row:
+                            matched_ref = cand_ref
+                            break
                     if row:
                         sent_tok = count_tokens(sline + "\n")
                         if sent_tok is not None:
                             if record_auto_pair(
                                 d, t, "page", row[0], client, sid,
                                 (call_key, "prkit-page", h, obj["offset"]),
-                                0, sent_tok, ref=ref, dedup_ref=False,
+                                0, sent_tok, ref=matched_ref, dedup_ref=False,
                             ):
                                 return True
     m = _RE_PRKIT_CMD.search(cmd)
@@ -398,15 +407,18 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key):
     return False
 
 
-def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=None):
+def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=None, raw_sid=None):
     if encoder() is None:
         return False
     recorded = False
     if isinstance(cmd, str) and cmd:
-        if _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key):
+        if _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid=raw_sid):
             recorded = True
         exec_args = _RE_HEREDOC.sub("", cmd)
         exec_args = _RE_SSH_REMOTE.sub("", exec_args)
+        is_loop = _RE_SHELL_LOOP.search(exec_args) is not None
+        is_single_cmd = not any(sep in exec_args for sep in (";", "&&", "||", "\n"))
+        out_tok_full = count_tokens(out_text) if (is_single_cmd and out_text) else None
         full_cats = set()
         for cm in _RE_CAT.finditer(exec_args):
             if exec_args[cm.end():cm.end() + 20].lstrip().startswith("|"):
@@ -422,47 +434,54 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                 file_cache[fp] = read_local_text(fp)
             return file_cache[fp]
 
-        for idx, sm in enumerate(_RE_SED_SLICE.finditer(exec_args)):
-            fp = _resolve_local_path(sm.group(3), cwd, vmap)
-            if not fp or fp in full_cats:
-                continue
-            txt, ft = cached_read(fp)
-            if txt is None or not ft:
-                continue
-            lines = txt.splitlines(True)
-            a_ln = max(1, int(sm.group(1)))
-            b_ln = len(lines) if sm.group(2) == "$" else min(len(lines), int(sm.group(2)))
-            if a_ln == 1 and b_ln >= len(lines):
-                continue
-            sub_tok = count_tokens("".join(lines[a_ln - 1:b_ln]))
-            if sub_tok is not None and sub_tok < ft:
-                ref = key((sid, key(txt)))
-                if record_auto_pair(
-                    d, t, "focus-read", "other", client, sid,
-                    (call_key, "sed", idx), ft, sub_tok, ref=ref,
-                ):
-                    recorded = True
+        if not is_loop:
+            for idx, sm in enumerate(_RE_SED_SLICE.finditer(exec_args)):
+                fp = _resolve_local_path(sm.group(3), cwd, vmap)
+                if not fp or fp in full_cats:
+                    continue
+                txt, ft = cached_read(fp)
+                if txt is None or not ft:
+                    continue
+                lines = txt.splitlines(True)
+                a_ln = max(1, int(sm.group(1)))
+                b_ln = len(lines) if sm.group(2) == "$" else min(len(lines), int(sm.group(2)))
+                if a_ln == 1 and b_ln >= len(lines):
+                    continue
+                sub_tok = count_tokens("".join(lines[a_ln - 1:b_ln]))
+                if sub_tok is None:
+                    continue
+                sent_tok = max(sub_tok, out_tok_full) if out_tok_full is not None else sub_tok
+                if sent_tok < ft:
+                    ref = key((sid, key(txt)))
+                    if record_auto_pair(
+                        d, t, "focus-read", "other", client, sid,
+                        (call_key, "sed", idx), ft, sent_tok, ref=ref,
+                    ):
+                        recorded = True
 
-        for idx, hm in enumerate(_RE_HEAD_TAIL.finditer(exec_args)):
-            fp = _resolve_local_path(hm.group(3), cwd, vmap)
-            if not fp or fp in full_cats:
-                continue
-            txt, ft = cached_read(fp)
-            if txt is None or not ft:
-                continue
-            lines = txt.splitlines(True)
-            n_ln = int(hm.group(2))
-            if n_ln >= len(lines):
-                continue
-            sub = "".join(lines[:n_ln] if hm.group(1) == "head" else lines[-n_ln:])
-            sub_tok = count_tokens(sub)
-            if sub_tok is not None and sub_tok < ft:
-                ref = key((sid, key(txt)))
-                if record_auto_pair(
-                    d, t, "focus-read", "other", client, sid,
-                    (call_key, hm.group(1), idx), ft, sub_tok, ref=ref,
-                ):
-                    recorded = True
+            for idx, hm in enumerate(_RE_HEAD_TAIL.finditer(exec_args)):
+                fp = _resolve_local_path(hm.group(3), cwd, vmap)
+                if not fp or fp in full_cats:
+                    continue
+                txt, ft = cached_read(fp)
+                if txt is None or not ft:
+                    continue
+                lines = txt.splitlines(True)
+                n_ln = int(hm.group(2))
+                if n_ln >= len(lines):
+                    continue
+                sub = "".join(lines[:n_ln] if hm.group(1) == "head" else lines[-n_ln:])
+                sub_tok = count_tokens(sub)
+                if sub_tok is None:
+                    continue
+                sent_tok = max(sub_tok, out_tok_full) if out_tok_full is not None else sub_tok
+                if sent_tok < ft:
+                    ref = key((sid, key(txt)))
+                    if record_auto_pair(
+                        d, t, "focus-read", "other", client, sid,
+                        (call_key, hm.group(1), idx), ft, sent_tok, ref=ref,
+                    ):
+                        recorded = True
 
         for idx, gm in enumerate(_RE_RG_GREP.finditer(exec_args)):
             parts = [w for w in gm.group(2).split() if w and not w.startswith("-")]
@@ -643,7 +662,8 @@ def event(d, id, t, a, p, i, c, o, model=None, state=None):
 
 
 def logs(d, path, a, s, start, emit_usage=True):
-    sid = key((a, path.stem[-36:]))
+    raw_sid = path.stem[-36:]
+    sid = key((a, raw_sid))
     cwd = None
     vmap = {}
     calls = {}
@@ -654,25 +674,34 @@ def logs(d, path, a, s, start, emit_usage=True):
             s.clear()
             pos = 0
         if pos > 0:
-            # Lightweight in-memory pre-pass for cwd, shell vars, and recent call args.
-            # Never persist paths, commands, or tool bodies in state.
+            # Bounded O(1) context recovery: read at most one checkpointed cwd line
+            # (stored only as a byte offset) and the trailing 256 KiB before pos.
+            cwd_off = s.get("cwd_off")
+            if type(cwd_off) is int and 0 <= cwd_off < pos:
+                f.seek(cwd_off)
+                cline = f.readline(65536)
+                if cline and cline.endswith(b"\n"):
+                    try:
+                        crow = json.loads(cline)
+                        cval = (crow.get("payload") or {}).get("cwd") if a == "Codex" else crow.get("cwd")
+                        if isinstance(cval, str):
+                            cwd = cval
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        pass  # Optional cwd hint; fall back to trailing window.
             call_window = max(0, pos - 262144)
+            f.seek(call_window)
+            if call_window > 0:
+                f.readline()  # Discard partial leading line.
             while f.tell() < pos:
-                off = f.tell()
                 pline = f.readline()
                 if not pline or not pline.endswith(b"\n"):
                     break
                 need_cwd = b'"cwd"' in pline
-                need_assign = (
-                    a == "Codex"
-                    and b"=" in pline
-                    and (b'function_call"' in pline or b'tool_call"' in pline)
-                )
-                need_call = off >= call_window and (
+                need_call = (
                     (a == "Codex" and (b'function_call"' in pline or b'tool_call"' in pline))
                     or (a == "Claude" and b'"tool_use"' in pline)
                 )
-                if not (need_cwd or need_assign or need_call):
+                if not (need_cwd or need_call):
                     continue
                 try:
                     prow = json.loads(pline)
@@ -698,8 +727,10 @@ def logs(d, path, a, s, start, emit_usage=True):
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue
             f.seek(pos)
-        while line := f.readline():
-            if not line.endswith(b"\n"):
+        while True:
+            line_off = f.tell()
+            line = f.readline()
+            if not line or not line.endswith(b"\n"):
                 break
             s["pos"] = f.tell()
             if a == "Codex" and not (
@@ -730,6 +761,7 @@ def logs(d, path, a, s, start, emit_usage=True):
                     if row.get("type") in ("turn_context", "session_meta"):
                         if isinstance(x.get("cwd"), str):
                             cwd = x["cwd"]
+                            s["cwd_off"] = line_off
                         if row.get("type") == "turn_context" and emit_usage:
                             s["model"] = model_name(x.get("model"))
                             context(d, sid, t, s["model"])
@@ -746,6 +778,7 @@ def logs(d, path, a, s, start, emit_usage=True):
                                     measure_shell(
                                         d, cargs, out_text, ct if ct >= start else t,
                                         a, sid, cid or (ts, t), cwd=ccwd, vmap=cvmap,
+                                        raw_sid=raw_sid,
                                     )
                                 else:
                                     _measure_output_fallback(
@@ -838,6 +871,7 @@ def logs(d, path, a, s, start, emit_usage=True):
                 else:
                     if isinstance(row.get("cwd"), str):
                         cwd = row["cwd"]
+                        s["cwd_off"] = line_off
                     if row.get("type") == "assistant":
                         x = row["message"]
                         for v in x.get("content", []):
@@ -911,7 +945,7 @@ def logs(d, path, a, s, start, emit_usage=True):
                                         elif tname == "Bash":
                                             measure_shell(
                                                 d, str(inp.get("command", "")), out_text,
-                                                ev_t, a, sid, tid, cwd=ccwd,
+                                                ev_t, a, sid, tid, cwd=ccwd, raw_sid=raw_sid,
                                             )
             except (ValueError, KeyError, TypeError, AttributeError):
                 s["bad"] = s.get("bad", 0) + 1
@@ -1035,7 +1069,7 @@ def ag(d, path, s, start, now, emit_usage=True):
                             did = measure_shell(
                                 d, str(targs.get("CommandLine", "")),
                                 emitted or full_term, st_ts, "Antigravity", sid,
-                                f"step-{idx}", cwd=targs.get("Cwd"),
+                                f"step-{idx}", cwd=targs.get("Cwd"), raw_sid=None,
                             )
                             if (
                                 not did
