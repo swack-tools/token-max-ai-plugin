@@ -59,6 +59,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert meter.totals(d, 0) == (2_100, 1_050, 210), meter.totals(d, 0)
     assert d.execute('select count(*) from usage').fetchone()[0] == 3
     d.close()
+
+# Overlapping cumulative delta when one stream skips an intermediate turn
+# must reconcile using per-response usage rather than double-counting.
+with tempfile.TemporaryDirectory() as tmp:
+    meter.B = Path(tmp)
+    d = meter.connect()
+    path = meter.B / 'skipped.jsonl'
+    state = {}
+    lines = [
+        record(100, True, step=100, ts='2026-01-01T12:00:00Z'),
+        record(100, False, step=100, ts='2026-01-01T12:00:00Z'),
+        record(200, False, step=100, ts='2026-01-01T12:00:10Z'),
+        record(300, True, step=100, ts='2026-01-01T12:00:20Z'),
+        record(300, False, step=100, ts='2026-01-01T12:00:20Z'),
+    ]
+    path.write_text(''.join(lines))
+    meter.logs(d, path, 'Codex', state, 0)
+    assert meter.totals(d, 0) == (300, 150, 30), meter.totals(d, 0)
+    assert d.execute('select count(*) from usage').fetchone()[0] == 3
+    d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)
 
     def test_log_derived_bounded_savings_dedup_and_privacy(self):
@@ -197,5 +217,73 @@ with tempfile.TemporaryDirectory() as tmp:
     blob = ' '.join(r[0] for r in d.execute('select data from state').fetchall())
     for forbidden in ('sample_source.py', 'second_file.py', 'multi_a.py', 'multi_b.py', 'third.py', str(root), 'sed -n', 'head -n', 'rg line_50', 'rg w1'):
         assert forbidden not in blob, (forbidden, blob)
+
+    # Replaying after file modification must not duplicate an already-recorded historical call.
+    before_replay = d.execute('select count(*) from pairs').fetchone()[0]
+    with target.open('a') as fh:
+        fh.write('appended line extra tokens\\n')
+    meter.logs(d, codex_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    after_replay = d.execute('select count(*) from pairs').fetchone()[0]
+    assert after_replay == before_replay, (before_replay, after_replay)
+
+    # Full search output above 2,500 tokens must not be capped at 2,500.
+    big = root / 'big_search.py'
+    big_txt = 'match ' * 3000
+    big.write_text(big_txt)
+    big_log = root / 'rollout-44444444-4444-4444-4444-444444444444.jsonl'
+    brows = [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'big1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'rg match big_search.py'})}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'big1', 'output': big_txt}},
+    ]
+    big_log.write_text(''.join(json.dumps(r) + chr(10) for r in brows))
+    meter.logs(d, big_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    bsid = meter.key(('Codex', '44444444-4444-4444-4444-444444444444'))
+    assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (bsid,)).fetchone()[0] == 0
+
+    # Long-running Antigravity step (>5m old) stays in pending_steps and is recorded once complete.
+    import sqlite3
+    def enc_varint(n):
+        out = bytearray()
+        while True:
+            b = n & 0x7f
+            n >>= 7
+            if n:
+                out.append(b | 0x80)
+            else:
+                out.append(b)
+                return bytes(out)
+    def pf(num, val):
+        if isinstance(val, int):
+            return enc_varint((num << 3) | 0) + enc_varint(val)
+        return enc_varint((num << 3) | 2) + enc_varint(len(val)) + val
+    def make_step(status, emitted=None, full_term=None):
+        f5 = pf(1, pf(1, t0)) + pf(4, pf(2, b'run_command') + pf(3, json.dumps({'CommandLine': 'echo hi'}).encode()))
+        info = pf(5, status)
+        if full_term is not None:
+            info += pf(6, b'terminal') + pf(10, pf(3, pf(4, full_term)))
+        f140_2 = pf(3, info)
+        if emitted is not None:
+            f140_2 = pf(1, emitted) + f140_2
+        return pf(5, f5) + pf(140, pf(2, f140_2))
+    ag_db = root / 'ag_pending.db'
+    adb = sqlite3.connect(ag_db)
+    adb.execute('create table gen_metadata (idx integer primary key, data blob)')
+    adb.execute('create table steps (idx integer primary key, step_type integer, step_payload blob)')
+    adb.execute('insert into steps values (1, 132, ?)', (make_step(b'Running'),))
+    adb.commit()
+    ag_state = {}
+    meter.ag(d, ag_db, ag_state, t0 - 10, t0 + 400)
+    assert ag_state.get('pending_steps') == [1], ag_state
+    trunc_msg = b"The tool's output was truncated to a short preview"
+    full_msg = ('token ' * 100).encode()
+    adb.execute('update steps set step_payload=? where idx=1', (make_step(b'Done', trunc_msg, full_msg),))
+    adb.commit()
+    adb.close()
+    meter.ag(d, ag_db, ag_state, t0 - 10, t0 + 405)
+    assert 'pending_steps' not in ag_state, ag_state
+    asid = meter.key(('Antigravity', ag_db.stem))
+    agot = d.execute('select op, full, sent from pairs join attribution on pair=pairs.rowid where sid=?', (asid,)).fetchall()
+    assert agot == [('focus-read', 100, 9)], agot
     d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)

@@ -108,7 +108,6 @@ def test():
         # Out-of-sandbox bounded read + privacy invariant + idempotent re-scan.
         sample = root / "bounded_sample.py"
         sample.write_text("".join(f"item_{i} alpha beta gamma\n" for i in range(1, 81)))
-        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
         codex_log = root / "bounded.jsonl"
         codex_log.write_text(
             line("turn_context", payload=dict(cwd=str(root), model="gpt-test"))

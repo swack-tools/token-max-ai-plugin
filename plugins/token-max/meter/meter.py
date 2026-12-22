@@ -8,8 +8,7 @@ os.umask(0o077)
 B = Path(__file__).resolve().parent
 H = Path.home()
 MAX_SAMPLE = 1_048_576
-_ENCODER_LOADED = False
-_ENCODER = None
+_ENC_STATE = {"loaded": False, "enc": None}
 _RE_REPEAT = re.compile(r"(.)\1{4095}")
 _RE_SSH_REMOTE = re.compile(r'\bssh\b[ \t]+[^\n;|&`]*?(["\'])(?:\\.|(?!\1).)*\1')
 _RE_HEREDOC = re.compile(r"<<-?[ \t]*['\"]?([A-Za-z_]\w*)['\"]?[^\n]*\n.*?\n[ \t]*\1(?=[ \t]*(?:\n|$))", re.S)
@@ -30,10 +29,9 @@ def key(s):
 
 
 def encoder():
-    global _ENCODER_LOADED, _ENCODER
-    if _ENCODER_LOADED:
-        return _ENCODER
-    _ENCODER_LOADED = True
+    if _ENC_STATE["loaded"]:
+        return _ENC_STATE["enc"]
+    _ENC_STATE["loaded"] = True
     cache_dir = None
     for cand in (
         B / "cache",
@@ -59,12 +57,12 @@ def encoder():
 
         tiktoken.load.read_file = offline
         try:
-            _ENCODER = tiktoken.get_encoding("o200k_base")
+            _ENC_STATE["enc"] = tiktoken.get_encoding("o200k_base")
         finally:
             tiktoken.load.read_file = orig_read
     except Exception:
-        _ENCODER = None
-    return _ENCODER
+        _ENC_STATE["enc"] = None
+    return _ENC_STATE["enc"]
 
 
 def count_tokens(text):
@@ -393,7 +391,7 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key):
                             ):
                                 return True
             except (sqlite3.Error, ValueError, TypeError, OSError):
-                pass
+                pass  # Unreadable or incompatible PR Kit ledger is optional.
     return False
 
 
@@ -438,7 +436,7 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                 ref = key((sid, key(txt)))
                 if record_auto_pair(
                     d, t, "focus-read", "other", client, sid,
-                    (call_key, "sed", idx, ref.hex()), ft, sub_tok, ref=ref,
+                    (call_key, "sed", idx), ft, sub_tok, ref=ref,
                 ):
                     recorded = True
 
@@ -459,7 +457,7 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                 ref = key((sid, key(txt)))
                 if record_auto_pair(
                     d, t, "focus-read", "other", client, sid,
-                    (call_key, hm.group(1), idx, ref.hex()), ft, sub_tok, ref=ref,
+                    (call_key, hm.group(1), idx), ft, sub_tok, ref=ref,
                 ):
                     recorded = True
 
@@ -474,8 +472,9 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                     cand_files.append(fp)
             if not cand_files:
                 continue
-            out_tok = count_tokens(out_text) or 0
-            sent_tok = max(1, min(out_tok, 2500))
+            sent_tok = count_tokens(out_text)
+            if sent_tok is None:
+                continue
             temp_bases = []
             for fp in cand_files:
                 txt, ft = cached_read(fp)
@@ -492,7 +491,7 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                     s_part = sent_tok if not wrote_any else 0
                     if record_auto_pair(
                         d, t, "focus-search", "other", client, sid,
-                        (call_key, "rg", idx, fidx, r.hex()), ft, s_part,
+                        (call_key, "rg", idx, fidx), ft, s_part,
                         ref=r, dedup_ref=True,
                     ):
                         wrote_any = True
@@ -795,6 +794,16 @@ def logs(d, path, a, s, start, emit_usage=True):
                         delta = cand
                     else:
                         delta = [xv - yv for xv, yv in zip(cur, prev)]
+                        if isinstance(last, dict):
+                            last_vec = [last.get(k, 0) for k in names]
+                            if (
+                                all(type(v) is int and v >= 0 for v in last_vec)
+                                and last_vec[1] <= last_vec[0]
+                                and any(dv > lv for dv, lv in zip(delta, last_vec))
+                            ):
+                                # Reconcile when this stream skipped an intermediate turn
+                                # already recorded by the other cumulative counter format.
+                                delta = last_vec
                     pair = s.get("pair_turn")
                     if pair and pair[0] != kind and pair[2] == delta and abs(t - pair[1]) <= 5:
                         s.pop("pair_turn", None)
@@ -871,7 +880,7 @@ def logs(d, path, a, s, start, emit_usage=True):
                                                     ref = key((sid, key(txt)))
                                                     record_auto_pair(
                                                         d, ev_t, "focus-read", "other", a, sid,
-                                                        (tid, "Read", ref.hex()), ft, st_tok, ref=ref,
+                                                        (tid, "Read"), ft, st_tok, ref=ref,
                                                     )
                                         elif tname == "Grep" and inp.get("path"):
                                             fp = _resolve_local_path(inp.get("path"), ccwd, None)
@@ -882,7 +891,7 @@ def logs(d, path, a, s, start, emit_usage=True):
                                                     ref = key((sid, key(txt)))
                                                     record_auto_pair(
                                                         d, ev_t, "focus-search", "other", a, sid,
-                                                        (tid, "Grep", ref.hex()), ft, st_tok, ref=ref,
+                                                        (tid, "Grep"), ft, st_tok, ref=ref,
                                                     )
                                         elif tname == "Bash":
                                             measure_shell(
@@ -903,11 +912,25 @@ def ag(d, path, s, start, now, emit_usage=True):
             ).fetchone()[0]
         sid = key(("Antigravity", path.stem))
         start_step = -1 if not emit_usage else s.get("step_idx", -1)
+        pending_in = (
+            []
+            if not emit_usage
+            else [
+                i
+                for i in s.get("pending_steps", [])
+                if type(i) is int and i >= 0
+            ]
+        )
+        new_pending = []
         try:
-            for idx, b in db.execute(
-                "select idx, step_payload from steps where idx > ? and step_type = 132 order by idx",
-                (start_step,),
-            ):
+            if pending_in:
+                marks = ",".join("?" for _ in pending_in)
+                step_sql = f"select idx, step_payload from steps where step_type = 132 and (idx > ? or idx in ({marks})) order by idx"
+                step_params = (start_step, *pending_in)
+            else:
+                step_sql = "select idx, step_payload from steps where step_type = 132 and idx > ? order by idx"
+                step_params = (start_step,)
+            for idx, b in db.execute(step_sql, step_params):
                 try:
                     top = dict(fields(b))
                     f5 = dict(fields(top[5]))
@@ -939,8 +962,8 @@ def ag(d, path, s, start, now, emit_usage=True):
                             if 3 in f140_2:
                                 info = dict(fields(f140_2[3]))
                     if info.get(5) == b"Running" and 1 not in f140_2:
-                        if now - st_ts < 300:
-                            break
+                        if len(new_pending) < 64:
+                            new_pending.append(idx)
                         s["step_idx"] = max(s.get("step_idx", -1), idx)
                         continue
                     s["step_idx"] = max(s.get("step_idx", -1), idx)
@@ -967,7 +990,7 @@ def ag(d, path, s, start, now, emit_usage=True):
                                     ref = key((sid, key(txt)))
                                     record_auto_pair(
                                         d, st_ts, "focus-read", "other", "Antigravity", sid,
-                                        (f"step-{idx}", "read_file", ref.hex()), ft, st_tok, ref=ref,
+                                        (f"step-{idx}", "read_file"), ft, st_tok, ref=ref,
                                     )
                         elif tname == "grep_search":
                             sp = targs.get("SearchPath", "")
@@ -977,7 +1000,7 @@ def ag(d, path, s, start, now, emit_usage=True):
                                 ref = key((sid, key(txt)))
                                 record_auto_pair(
                                     d, st_ts, "focus-search", "other", "Antigravity", sid,
-                                    (f"step-{idx}", "grep_search", ref.hex()), ft, st_tok, ref=ref,
+                                    (f"step-{idx}", "grep_search"), ft, st_tok, ref=ref,
                                 )
                         elif tname == "run_command":
                             did = measure_shell(
@@ -1007,6 +1030,10 @@ def ag(d, path, s, start, now, emit_usage=True):
                 ):
                     s["step_idx"] = max(s.get("step_idx", -1), idx)
                     continue
+            if new_pending:
+                s["pending_steps"] = new_pending
+            else:
+                s.pop("pending_steps", None)
         except sqlite3.OperationalError:
             pass  # Tool attribution is optional when the steps table is unavailable.
         if not emit_usage:
@@ -1188,7 +1215,7 @@ def backfill(d, now):
                 try:
                     mt = max(mt, os.stat(str(path) + "-wal").st_mtime_ns)
                 except FileNotFoundError:
-                    pass
+                    pass  # A database may have no active WAL.
             if mt < (since - 3) * 10**9:
                 continue
             k = (a, st.st_dev, st.st_ino, path.name)
@@ -1200,7 +1227,7 @@ def backfill(d, now):
                 else:
                     logs(d, path, a, {}, since, emit_usage=False)
         except FileNotFoundError:
-            pass
+            pass  # A session file can disappear during rotation.
         except (sqlite3.Error, OSError):
             errors += 1
     return errors
