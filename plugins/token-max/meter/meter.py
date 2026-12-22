@@ -12,7 +12,8 @@ _ENC_STATE = {"loaded": False, "enc": None}
 _RE_REPEAT = re.compile(r"(.)\1{4095}")
 _RE_HEREDOC = re.compile(r"<<-?[ \t]*['\"]?([A-Za-z_]\w*)['\"]?[^\n]*\n.*?\n[ \t]*\1(?=[ \t]*(?:\n|$))", re.S)
 _RE_SHELL_ASSIGN = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.S)
-_RE_SED_PRINT = re.compile(r"^(\d+),(\d+|\$)p$")
+_RE_SED_CLAUSE_P = re.compile(r"^(\d+)(?:,(\d+|\$))?p$")
+_RE_SED_CLAUSE_Q = re.compile(r"^(\d+)q$")
 _RE_SHORT_NUM = re.compile(r"^-(\d+)$")
 _RE_QUIET_LOG = re.compile(r"logs=(/[^\s\"'\\]+/\.codex/quiet-logs/[^\s\"'\\]+)")
 _RE_TRUNC_JSON = re.compile(r'"original_token_count"\s*:\s*(\d+)\s*,\s*"output"\s*:\s*"((?:\\.|[^"\\])*)"')
@@ -31,6 +32,9 @@ _SHELL_COMPOUND_KW = frozenset({
 })
 _RE_JS_BRANCH = re.compile(r"\b(?:if|else|for|while|do|switch)\b|\?")
 _RE_JS_IDENT = re.compile(r"^[A-Za-z_$][\w$]*$")
+_RE_REMOTE_EXEC = re.compile(r"\b(?:ssh|scp|sftp|kubectl|docker|podman)\b")
+_RE_LOAD_CALL = re.compile(r"""^load\(\s*(['"])(.*?)\1\s*\)$""", re.S)
+_RE_LOAD_REPLACE = re.compile(r"""^load\(\s*(['"])(.*?)\1\s*\)\.replace\((.*)\)$""", re.S)
 _JS_NULL = "__NULL__"
 _SEARCH_VAL_FLAGS = frozenset({
     "-e", "-f", "-m", "-A", "-B", "-C", "-g", "-t", "-T", "-j", "-M", "-r",
@@ -291,6 +295,153 @@ def _scan_js_string(s, idx):
     return n, None
 
 
+def _scan_js_string_with_store(s, idx, js_store=None, allow_param=False):
+    n = len(s)
+    quote = s[idx]
+    if quote != "`" or (js_store is None and not allow_param):
+        return _scan_js_string(s, idx)
+    i = idx + 1
+    out = []
+    interpolated = False
+    while i < n:
+        ch = s[i]
+        if ch == "\\":
+            if i + 1 >= n:
+                return n, None
+            nxt = s[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            esc_map = {"n": "\n", "r": "\r", "t": "\t", "'": "'", '"': '"', "`": "`", "$": "$", "\\": "\\"}
+            out.append(esc_map.get(nxt, nxt))
+            i += 2
+            continue
+        if ch == "$" and i + 1 < n and s[i + 1] == "{":
+            inner_start = i + 2
+            j = inner_start
+            depth = 1
+            while j < n and depth > 0:
+                c2 = s[j]
+                if c2 in ("'", '"', "`"):
+                    j, _ = _scan_js_string(s, j)
+                    continue
+                if c2 == "/" and j + 1 < n and s[j + 1] in ("/", "*"):
+                    j = _skip_js_ws_and_comments(s, j)
+                    continue
+                if c2 == "{":
+                    depth += 1
+                elif c2 == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if depth != 0:
+                return n, None
+            expr = s[inner_start:j].strip()
+            i = j + 1
+            lm = _RE_LOAD_CALL.match(expr)
+            if lm and js_store is not None:
+                ent = js_store.get(lm.group(2))
+                if ent and ent.get("kind") == "str":
+                    out.append(ent["val"])
+                    continue
+                if ent and ent.get("kind") == "runner" and allow_param:
+                    out.append(f"__TM_RUNNER__({json.dumps(lm.group(2))})")
+                    continue
+            if allow_param and _RE_JS_IDENT.match(expr):
+                out.append(f"__TM_PARAM__({expr})")
+                continue
+            interpolated = True
+            continue
+        if ch == "`":
+            return i + 1, (None if interpolated else "".join(out))
+        out.append(ch)
+        i += 1
+    return n, None
+
+
+def _split_js_balanced(s, sep=","):
+    parts = []
+    n = len(s)
+    i = 0
+    start = 0
+    depth = 0
+    while i < n:
+        ch = s[i]
+        if ch in ("'", '"', "`"):
+            i, _ = _scan_js_string(s, i)
+            continue
+        if ch == "/" and i + 1 < n and s[i + 1] in ("/", "*"):
+            i = _skip_js_ws_and_comments(s, i)
+            continue
+        if ch in ("{", "[", "("):
+            depth += 1
+        elif ch in ("}", "]", ")"):
+            depth -= 1
+            if depth < 0:
+                return None
+        elif ch == sep and depth == 0:
+            parts.append(s[start:i])
+            start = i + 1
+        i += 1
+    if depth != 0:
+        return None
+    parts.append(s[start:])
+    return parts
+
+
+def _split_js_call_args(s, open_paren_idx):
+    n = len(s)
+    i = open_paren_idx + 1
+    depth = 1
+    while i < n and depth > 0:
+        ch = s[i]
+        if ch in ("'", '"', "`"):
+            i, _ = _scan_js_string(s, i)
+            continue
+        if ch == "/" and i + 1 < n and s[i + 1] in ("/", "*"):
+            i = _skip_js_ws_and_comments(s, i)
+            continue
+        if ch in ("(", "{", "["):
+            depth += 1
+        elif ch in (")", "}", "]"):
+            depth -= 1
+            if depth == 0:
+                inner = s[open_paren_idx + 1:i]
+                if not inner.strip():
+                    return i, []
+                parts = _split_js_balanced(inner, ",")
+                return (i, parts) if parts is not None else (-1, None)
+        i += 1
+    return -1, None
+
+
+def _decode_js_expr(expr_str, js_store=None):
+    parts = _split_js_balanced(expr_str, "+")
+    if parts is None:
+        return None
+    chunks = []
+    for raw_part in parts:
+        pi = _skip_js_ws_and_comments(raw_part, 0)
+        part = raw_part[pi:].strip()
+        if not part:
+            return None
+        if part[0] in ("'", '"', "`"):
+            end_p, val = _scan_js_string_with_store(part, 0, js_store=js_store)
+            if val is None or _skip_js_ws_and_comments(part, end_p) != len(part) or "__TM_" in val:
+                return None
+            chunks.append(val)
+            continue
+        lm = _RE_LOAD_CALL.match(part)
+        if lm and js_store is not None:
+            ent = js_store.get(lm.group(2))
+            if ent and ent.get("kind") == "str":
+                chunks.append(ent["val"])
+                continue
+        return None
+    return "".join(chunks)
+
+
 def _scan_balanced_braces(s, open_idx):
     n = len(s)
     depth = 1
@@ -313,33 +464,10 @@ def _scan_balanced_braces(s, open_idx):
     return -1
 
 
-def _parse_js_object_props(obj_body):
-    entries = []
-    n = len(obj_body)
-    i = 0
-    start = 0
-    depth = 0
-    while i < n:
-        ch = obj_body[i]
-        if ch in ("'", '"', "`"):
-            i, _ = _scan_js_string(obj_body, i)
-            continue
-        if ch == "/" and i + 1 < n and obj_body[i + 1] in ("/", "*"):
-            i = _skip_js_ws_and_comments(obj_body, i)
-            continue
-        if ch in ("{", "[", "("):
-            depth += 1
-        elif ch in ("}", "]", ")"):
-            depth -= 1
-            if depth < 0:
-                return None
-        elif ch == "," and depth == 0:
-            entries.append(obj_body[start:i])
-            start = i + 1
-        i += 1
-    if depth != 0:
+def _parse_js_object_props(obj_body, js_store=None, spread_allow=None, raw_out=None):
+    entries = _split_js_balanced(obj_body, ",")
+    if entries is None:
         return None
-    entries.append(obj_body[start:])
 
     props = {}
     for raw_entry in entries:
@@ -347,9 +475,14 @@ def _parse_js_object_props(obj_body):
         entry = raw_entry[ei:]
         if not entry.strip():
             continue
-        if entry.startswith(("...", "[")):
+        if entry.startswith("..."):
+            if spread_allow and entry[3:].strip() == spread_allow:
+                if raw_out is not None:
+                    raw_out["__TM_HAS_SPREAD__"] = "1"
+                continue
             return None
-        # Find top-level ':' outside strings and comments.
+        if entry.startswith("["):
+            return None
         colon = -1
         j = 0
         ed = 0
@@ -374,6 +507,8 @@ def _parse_js_object_props(obj_body):
             ident = entry.strip()
             if _RE_JS_IDENT.match(ident):
                 props[ident] = None
+                if raw_out is not None:
+                    raw_out[ident] = ident
                 continue
             return None
         raw_key = entry[:colon]
@@ -394,15 +529,14 @@ def _parse_js_object_props(obj_body):
         raw_val = entry[colon + 1:]
         vi = _skip_js_ws_and_comments(raw_val, 0)
         val_s = raw_val[vi:]
+        if raw_out is not None:
+            raw_out[prop_key] = val_s.strip()
         if not val_s:
             props[prop_key] = None
             continue
-        if val_s[0] in ("'", '"', "`"):
-            v_end, v_val = _scan_js_string(val_s, 0)
-            if _skip_js_ws_and_comments(val_s, v_end) == len(val_s) and v_val is not None:
-                props[prop_key] = v_val
-            else:
-                props[prop_key] = None
+        decoded = _decode_js_expr(val_s, js_store=js_store)
+        if decoded is not None:
+            props[prop_key] = decoded
         else:
             trimmed = val_s.strip()
             while trimmed.endswith("*/"):
@@ -417,7 +551,283 @@ def _parse_js_object_props(obj_body):
     return props
 
 
-def _unwrap_shell_calls(cmd, default_cwd):
+def _validate_runner_prefix(prefix_str):
+    if not isinstance(prefix_str, str):
+        return None
+    if not prefix_str or not prefix_str.strip():
+        return ""
+    if _RE_REMOTE_EXEC.search(prefix_str) or "__TM_" in prefix_str:
+        return None
+    stripped = prefix_str.rstrip(" \t\r")
+    if not stripped.endswith((";", "\n")):
+        return None
+    segs = _lex_shell_commands(prefix_str)
+    if not segs:
+        return None
+    for argv, p_op, n_op, has_redir in segs:
+        if has_redir or p_op in ("|", "||", "&") or n_op in ("|", "||", "&"):
+            return None
+        _, rest = _strip_leading_assigns_and_env(argv)
+        if rest:
+            cmd0 = os.path.basename(rest[0])
+            if cmd0 not in ("cd", "export", "umask", "set"):
+                return None
+    stripped_semi = stripped.rstrip("\n")
+    return (stripped_semi if stripped_semi.endswith(";") else stripped_semi + ";") + " "
+
+
+def _extract_runner_prefixed_expr(expr_str, param_name, js_store):
+    raw_expr = expr_str.strip()
+    if raw_expr == param_name:
+        return ""
+    if raw_expr.startswith("`") and raw_expr.endswith("`"):
+        end_p, tpl = _scan_js_string_with_store(raw_expr, 0, js_store=js_store, allow_param=True)
+        marker = f"__TM_PARAM__({param_name})"
+        if tpl is not None and _skip_js_ws_and_comments(raw_expr, end_p) == len(raw_expr) and tpl.endswith(marker):
+            prefix = tpl[:-len(marker)]
+            if "__TM_" not in prefix:
+                return _validate_runner_prefix(prefix)
+        return None
+    parts = _split_js_balanced(raw_expr, "+")
+    if not parts or len(parts) < 2 or parts[-1].strip() != param_name:
+        return None
+    pref = _decode_js_expr("+".join(parts[:-1]), js_store=js_store)
+    if pref is None:
+        return None
+    return _validate_runner_prefix(pref)
+
+
+def _find_js_ident_call(src, needle, start=0):
+    n = len(src)
+    nlen = len(needle)
+    i = start
+    code_before = []
+    while i < n:
+        ch = src[i]
+        if ch in ("'", '"', "`"):
+            i, _ = _scan_js_string(src, i)
+            code_before.append(" ")
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] in ("/", "*"):
+            i = _skip_js_ws_and_comments(src, i)
+            code_before.append(" ")
+            continue
+        if (
+            src.startswith(needle, i)
+            and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] in ("_", "$")))
+            and (i + nlen >= n or not (src[i + nlen].isalnum() or src[i + nlen] in ("_", "$")))
+        ):
+            j = _skip_js_ws_and_comments(src, i + nlen)
+            return i, j, "".join(code_before)
+        code_before.append(ch)
+        i += 1
+    return -1, -1, "".join(code_before)
+
+
+def _analyze_js_runner(fn_src, js_store, default_cwd):
+    if not isinstance(fn_src, str) or "=>" not in fn_src or _RE_REMOTE_EXEC.search(fn_src):
+        return None
+    header, body = fn_src.split("=>", 1)
+    h = header.strip()
+    if h.startswith("async"):
+        h = h[5:].strip()
+    if h.startswith("(") and h.endswith(")"):
+        h = h[1:-1].strip()
+    h_parts = _split_js_balanced(h, ",") if h else []
+    if not h_parts:
+        return None
+    variadic = False
+    params = []
+    for hp in h_parts:
+        p_str = hp.strip()
+        if p_str.startswith("..."):
+            variadic = True
+            p_str = p_str[3:].strip()
+        p_name = p_str.split("=", 1)[0].strip()
+        if not _RE_JS_IDENT.match(p_name):
+            return None
+        params.append(p_name)
+    param = params[0]
+    opt_param = params[1] if len(params) > 1 else None
+    body_s = body.strip()
+
+    if "tools.exec_command" in body_s:
+        idx, paren_idx, code_before = _find_js_ident_call(body_s, "tools.exec_command")
+        if idx == -1 or paren_idx >= len(body_s) or body_s[paren_idx] != "(":
+            return None
+        cmd_param = param
+        is_variadic = False
+        if variadic and ".map(" in body_s:
+            mm = re.search(rf"\b{re.escape(param)}\.map\(\s*(?:async\s+)?(?:\(\s*)?([A-Za-z_$][\w$]*)", code_before)
+            if mm and not _RE_JS_BRANCH.search(code_before[:mm.start()]):
+                cmd_param = mm.group(1)
+                is_variadic = True
+            else:
+                return None
+        elif _RE_JS_BRANCH.search(code_before):
+            return None
+        obj_idx = _skip_js_ws_and_comments(body_s, paren_idx + 1)
+        if obj_idx >= len(body_s) or body_s[obj_idx] != "{":
+            return None
+        close_brace = _scan_balanced_braces(body_s, obj_idx)
+        if close_brace == -1:
+            return None
+        if _find_js_ident_call(body_s, "tools.exec_command", close_brace + 1)[0] != -1 or "eval(" in body_s:
+            return None
+        raw_out = {}
+        props = _parse_js_object_props(
+            body_s[obj_idx + 1:close_brace], js_store=js_store, spread_allow=opt_param, raw_out=raw_out,
+        )
+        if props is None or "cmd" not in raw_out:
+            return None
+        prefix = _extract_runner_prefixed_expr(raw_out["cmd"], cmd_param, js_store)
+        if prefix is None:
+            return None
+        runner_cwd = None
+        for ck in ("workdir", "cwd"):
+            if ck in props:
+                wv = props[ck]
+                if wv == _JS_NULL:
+                    continue
+                if not isinstance(wv, str) or not wv:
+                    return None
+                wv_exp = os.path.expanduser(wv)
+                if os.path.isabs(wv_exp):
+                    runner_cwd = os.path.normpath(wv_exp)
+                elif default_cwd:
+                    runner_cwd = os.path.normpath(os.path.join(default_cwd, wv_exp))
+                else:
+                    return None
+                break
+        return {
+            "kind": "runner",
+            "prefix": prefix,
+            "cwd": runner_cwd,
+            "variadic": is_variadic,
+            "has_opt_spread": bool(raw_out.get("__TM_HAS_SPREAD__")),
+        }
+
+    if variadic:
+        return None
+    dm = re.search(
+        r"""(?:__TM_RUNNER__\(\s*"((?:\\.|[^"\\])*)"\s*\)|eval\s*\(\s*load\s*\(\s*(['"])(.*?)\2\s*\)\s*\))""",
+        body_s,
+    )
+    if not dm or _RE_JS_BRANCH.search(body_s[:dm.start()]):
+        return None
+    base_key = json.loads('"' + dm.group(1) + '"') if dm.group(1) is not None else dm.group(3)
+    base = js_store.get(base_key)
+    if not base or base.get("kind") != "runner" or base.get("variadic"):
+        return None
+    after = _skip_js_ws_and_comments(body_s, dm.end())
+    while after < len(body_s) and body_s[after] == ")":
+        after = _skip_js_ws_and_comments(body_s, after + 1)
+    if after >= len(body_s) or body_s[after] != "(":
+        return None
+    close_call, call_args = _split_js_call_args(body_s, after)
+    if close_call == -1 or not call_args:
+        return None
+    rest_after = body_s[close_call + 1:]
+    if "eval(" in rest_after or "__TM_RUNNER__" in rest_after:
+        return None
+    added = _extract_runner_prefixed_expr(call_args[0], param, js_store)
+    if added is None:
+        return None
+    merged_prefix = _validate_runner_prefix(base["prefix"] + added)
+    if merged_prefix is None:
+        return None
+    fwd_opts = bool(len(call_args) >= 2 and opt_param and call_args[1].strip() == opt_param and base.get("has_opt_spread"))
+    return {"kind": "runner", "prefix": merged_prefix, "cwd": base["cwd"], "variadic": False, "has_opt_spread": fwd_opts}
+
+
+def _update_js_store(js_src, js_store, default_cwd):
+    if not isinstance(js_src, str) or "store(" not in js_src:
+        return
+    n = len(js_src)
+    pos = 0
+    while pos < n:
+        idx, paren_idx, _ = _find_js_ident_call(js_src, "store", pos)
+        if idx == -1 or paren_idx >= n or js_src[paren_idx] != "(":
+            break
+        close_p, args = _split_js_call_args(js_src, paren_idx)
+        pos = (close_p + 1) if close_p != -1 else (paren_idx + 1)
+        if not args or len(args) < 2:
+            continue
+        k_str = args[0].strip()
+        if not k_str or k_str[0] not in ("'", '"', "`"):
+            continue
+        k_end, key_name = _scan_js_string(k_str, 0)
+        if key_name is None or _skip_js_ws_and_comments(k_str, k_end) != len(k_str):
+            continue
+        val_arg = args[1].strip()
+        if not val_arg:
+            js_store.pop(key_name, None)
+            continue
+        if val_arg[0] in ("'", '"', "`"):
+            v_end, dec_v = _scan_js_string_with_store(val_arg, 0, js_store=js_store, allow_param=True)
+            if dec_v is not None and _skip_js_ws_and_comments(val_arg, v_end) == len(val_arg):
+                if "=>" in dec_v:
+                    runner = _analyze_js_runner(dec_v, js_store, default_cwd)
+                    if runner:
+                        js_store[key_name] = runner
+                    else:
+                        js_store.pop(key_name, None)
+                elif "__TM_" not in dec_v:
+                    js_store[key_name] = {"kind": "str", "val": dec_v}
+                else:
+                    js_store.pop(key_name, None)
+            else:
+                js_store.pop(key_name, None)
+            continue
+        rm = _RE_LOAD_REPLACE.match(val_arg)
+        if rm:
+            src_key = rm.group(2)
+            ent = js_store.get(src_key)
+            r_parts = _split_js_balanced(rm.group(3), ",")
+            if ent and r_parts and len(r_parts) == 2:
+                old_s = _decode_js_expr(r_parts[0], js_store=js_store)
+                new_s = _decode_js_expr(r_parts[1], js_store=js_store)
+                if old_s is not None and new_s is not None:
+                    if ent["kind"] == "runner":
+                        np = _validate_runner_prefix(ent["prefix"].replace(old_s, new_s))
+                        if np is not None:
+                            js_store[key_name] = {**ent, "prefix": np}
+                            continue
+                    elif ent["kind"] == "str":
+                        js_store[key_name] = {"kind": "str", "val": ent["val"].replace(old_s, new_s)}
+                        continue
+        js_store.pop(key_name, None)
+
+
+def _apply_js_opts_cwd(opts_str, base_cwd, default_cwd, js_store, allow_obj=False):
+    s = opts_str.strip()
+    if not s or s in ("undefined", "null") or s.isdigit():
+        return base_cwd, True
+    if not allow_obj or not (s.startswith("{") and s.endswith("}")):
+        return None, False
+    props = _parse_js_object_props(s[1:-1], js_store=js_store)
+    if props is None or "cmd" in props:
+        return None, False
+    eff_cwd = base_cwd
+    for ck in ("workdir", "cwd"):
+        if ck in props:
+            wv = props[ck]
+            if wv == _JS_NULL:
+                continue
+            if not isinstance(wv, str) or not wv:
+                return None, False
+            wv_exp = os.path.expanduser(wv)
+            if os.path.isabs(wv_exp):
+                eff_cwd = os.path.normpath(wv_exp)
+            elif default_cwd:
+                eff_cwd = os.path.normpath(os.path.join(default_cwd, wv_exp))
+            else:
+                return None, False
+            break
+    return eff_cwd, True
+
+
+def _unwrap_shell_calls(cmd, default_cwd, js_store=None):
     if not isinstance(cmd, str) or not cmd:
         return []
     if (
@@ -426,8 +836,9 @@ def _unwrap_shell_calls(cmd, default_cwd):
         and not cmd.lstrip().startswith(("store(", "// @exec"))
     ):
         return [(cmd, default_cwd)]
-    if "tools.exec_command" not in cmd:
+    if "tools.exec_command" not in cmd and ((js_store is None and "store(" not in cmd) or "eval(" not in cmd):
         return []
+    cur_store = dict(js_store) if js_store is not None else {}
     calls = []
     code_parts = []
     n = len(cmd)
@@ -445,6 +856,19 @@ def _unwrap_shell_calls(cmd, default_cwd):
             code_parts.append(" ")
             continue
         if (
+            cmd.startswith("store", i)
+            and (i == 0 or not (cmd[i - 1].isalnum() or cmd[i - 1] in ("_", "$")))
+            and (i + 5 >= n or not (cmd[i + 5].isalnum() or cmd[i + 5] in ("_", "$")))
+        ):
+            j = _skip_js_ws_and_comments(cmd, i + 5)
+            if j < n and cmd[j] == "(":
+                close_s, _ = _split_js_call_args(cmd, j)
+                if close_s != -1:
+                    _update_js_store(cmd[i:close_s + 1], cur_store, default_cwd)
+                    i = close_s + 1
+                    code_parts.append(" ")
+                    continue
+        if (
             cmd.startswith(needle, i)
             and (i == 0 or not (cmd[i - 1].isalnum() or cmd[i - 1] in ("_", "$")))
             and (i + nlen >= n or not (cmd[i + nlen].isalnum() or cmd[i + nlen] in ("_", "$")))
@@ -459,7 +883,7 @@ def _unwrap_shell_calls(cmd, default_cwd):
             if close_brace == -1:
                 return []
             obj_body = cmd[j + 1:close_brace]
-            props = _parse_js_object_props(obj_body)
+            props = _parse_js_object_props(obj_body, js_store=cur_store)
             end_after = _skip_js_ws_and_comments(cmd, close_brace + 1)
             if end_after < n and cmd[end_after] == ")":
                 end_after += 1
@@ -490,6 +914,44 @@ def _unwrap_shell_calls(cmd, default_cwd):
             if not skip_call:
                 calls.append((sub_cmd, call_cwd))
             continue
+        if (
+            cur_store
+            and cmd.startswith("eval", i)
+            and (i == 0 or not (cmd[i - 1].isalnum() or cmd[i - 1] in ("_", "$")))
+            and (i + 4 >= n or not (cmd[i + 4].isalnum() or cmd[i + 4] in ("_", "$")))
+        ):
+            j = _skip_js_ws_and_comments(cmd, i + 4)
+            if j < n and cmd[j] == "(":
+                close_e, e_args = _split_js_call_args(cmd, j)
+                after_e = _skip_js_ws_and_comments(cmd, close_e + 1) if close_e != -1 else -1
+                if close_e != -1 and e_args and len(e_args) == 1 and after_e < n and cmd[after_e] == "(":
+                    lm = _RE_LOAD_CALL.match(e_args[0].strip())
+                    close_c, c_args = _split_js_call_args(cmd, after_e)
+                    if lm and close_c != -1 and c_args is not None:
+                        i = close_c + 1
+                        runner = cur_store.get(lm.group(2))
+                        if not runner or runner.get("kind") != "runner":
+                            continue
+                        base_cwd = runner["cwd"] if runner["cwd"] is not None else default_cwd
+                        if runner.get("variadic"):
+                            for carg in c_args:
+                                sub_c = _decode_js_expr(carg, js_store=cur_store)
+                                if sub_c and not _RE_REMOTE_EXEC.search(sub_c):
+                                    calls.append((runner["prefix"] + sub_c, base_cwd))
+                        elif c_args:
+                            sub_c = _decode_js_expr(c_args[0], js_store=cur_store)
+                            eff_cwd = base_cwd
+                            ok_opts = True
+                            for extra_idx, extra in enumerate(c_args[1:]):
+                                allow_obj = (extra_idx == 0 and bool(runner.get("has_opt_spread")))
+                                eff_cwd, ok_opts = _apply_js_opts_cwd(
+                                    extra, eff_cwd, default_cwd, cur_store, allow_obj=allow_obj,
+                                )
+                                if not ok_opts:
+                                    break
+                            if ok_opts and sub_c and not _RE_REMOTE_EXEC.search(sub_c):
+                                calls.append((runner["prefix"] + sub_c, eff_cwd))
+                        continue
         code_parts.append(ch)
         i += 1
     if _RE_JS_BRANCH.search("".join(code_parts)):
@@ -979,12 +1441,33 @@ def _parse_sed_slice(args):
         i += 1
     if not quiet or not script or not files:
         return None
-    m = _RE_SED_PRINT.match(script)
-    if not m:
+    clauses = []
+    has_p = False
+    for part in script.split(";"):
+        clause = part.strip()
+        if not clause:
+            continue
+        mp = _RE_SED_CLAUSE_P.match(clause)
+        if mp:
+            a_raw = int(mp.group(1))
+            b_raw = len_inf = mp.group(2) if mp.group(2) is not None else str(a_raw)
+            b_val = "$" if len_inf == "$" else int(b_raw)
+            if a_raw < 1 or (b_val != "$" and b_val < a_raw):
+                return None
+            clauses.append(("p", a_raw, b_val))
+            has_p = True
+            continue
+        mq = _RE_SED_CLAUSE_Q.match(clause)
+        if mq:
+            q_ln = int(mq.group(1))
+            if q_ln < 1:
+                return None
+            clauses.append(("q", q_ln, q_ln))
+            continue
         return None
-    if int(m.group(1)) < 1:
+    if not has_p:
         return None
-    return int(m.group(1)), m.group(2), files
+    return clauses, files
 
 
 def _parse_head_tail(args):
@@ -1070,14 +1553,14 @@ def _parse_search_files(args):
     return positional if has_explicit_pat else positional[1:]
 
 
-def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=None, raw_sid=None):
+def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=None, raw_sid=None, js_store=None):
     if encoder() is None:
         return False
     if isinstance(out_text, str) and _RE_RUNNING_SHELL.search(out_text):
         return False
     recorded = False
     if isinstance(cmd, str) and cmd and not (isinstance(out_text, str) and _RE_NONZERO_EXIT.search(out_text)):
-        unwrapped = _unwrap_shell_calls(cmd, cwd)
+        unwrapped = _unwrap_shell_calls(cmd, cwd, js_store=js_store)
         local_vmap = dict(vmap or {})
         full_cats = set()
         exec_cmds = []
@@ -1130,6 +1613,26 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                 if prog_raw in _SHELL_COMPOUND_KW or prog in _SHELL_COMPOUND_KW or prog == "ssh":
                     disqualified = True
                     break
+                if (
+                    ((prog == "export" and args and all(not a.startswith("-") for a in args))
+                     or (prog == "umask" and len(args) == 1 and not args[0].startswith("-")))
+                    and p_op != "|"
+                    and n_op != "|"
+                    and not has_redir
+                ):
+                    if prog == "export":
+                        for a in args:
+                            am = _RE_SHELL_ASSIGN.match(a)
+                            if am and am.group(1) not in _SKIP_ASSIGN_KEYS:
+                                k, v = am.group(1), am.group(2)
+                                for vk, vv in list(local_vmap.items()):
+                                    v = v.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
+                                v = v.replace("$HOME", home_s)
+                                if v == "~" or v.startswith("~/"):
+                                    v = home_s + v[1:]
+                                local_vmap[k] = v
+                    prev_can_chain_and = True
+                    continue
                 if prog == "cd" and p_op != "|" and n_op != "|":
                     target_dir = args[0] if args else home_s
                     cur_cwd = _resolve_local_path(target_dir, cur_cwd, seg_vmap, allow_dir=True)
@@ -1182,7 +1685,7 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                     parsed = _parse_sed_slice(args)
                     if not parsed:
                         continue
-                    a_raw, b_raw, file_args = parsed
+                    clauses, file_args = parsed
                     use_out_tok = out_tok_full if (is_single_cmd and len(file_args) == 1) else None
                     for fidx, raw_fp in enumerate(file_args):
                         fp = _resolve_local_path(raw_fp, c_cwd, c_vmap)
@@ -1192,11 +1695,24 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                         if txt is None or not ft:
                             continue
                         lines = txt.splitlines(True)
-                        a_ln = max(1, a_raw)
-                        b_ln = len(lines) if b_raw == "$" else min(len(lines), int(b_raw))
-                        if a_ln == 1 and b_ln >= len(lines):
+                        n_lines = len(lines)
+                        out_lines = []
+                        stop = False
+                        for lno, line_txt in enumerate(lines, 1):
+                            for ck, ca, cb in clauses:
+                                if ck == "p":
+                                    hi = n_lines if cb == "$" else cb
+                                    if ca <= lno <= hi:
+                                        out_lines.append(line_txt)
+                                elif ck == "q" and lno == ca:
+                                    stop = True
+                                    break
+                            if stop:
+                                break
+                        sub_txt = "".join(out_lines)
+                        if not sub_txt or (out_lines == lines and len(clauses) == 1) or len(sub_txt) >= len(txt):
                             continue
-                        sub_tok = count_tokens("".join(lines[a_ln - 1:b_ln]))
+                        sub_tok = count_tokens(sub_txt)
                         if sub_tok is None:
                             continue
                         sent_tok = max(sub_tok, use_out_tok) if use_out_tok is not None else sub_tok
@@ -1406,6 +1922,7 @@ def logs(d, path, a, s, start, emit_usage=True):
     sid = key((a, raw_sid))
     cwd = None
     vmap = {}
+    js_store = {}
     calls = {}
     with path.open("rb") as f:
         size = os.fstat(f.fileno()).st_size
@@ -1415,7 +1932,8 @@ def logs(d, path, a, s, start, emit_usage=True):
             pos = 0
         if pos > 0:
             # Bounded O(1) context recovery: read at most one checkpointed cwd line
-            # (stored only as a byte offset) and the trailing 256 KiB before pos.
+            # and up to 32 checkpointed store() lines (stored only as byte offsets)
+            # plus the trailing 256 KiB before pos.
             cwd_off = s.get("cwd_off")
             if type(cwd_off) is int and 0 <= cwd_off < pos:
                 f.seek(cwd_off)
@@ -1429,6 +1947,41 @@ def logs(d, path, a, s, start, emit_usage=True):
                     except (ValueError, KeyError, TypeError, AttributeError):
                         pass  # Optional cwd hint; fall back to trailing window.
             call_window = max(0, pos - 262144)
+            store_offs = s.get("store_offs") if a == "Codex" else None
+            if call_window > 0 and isinstance(store_offs, list):
+                if cwd is None:
+                    f.seek(0)
+                    for _ in range(16):
+                        if f.tell() >= call_window:
+                            break
+                        hline = f.readline(65536)
+                        if not hline or not hline.endswith(b"\n"):
+                            break
+                        if b'"cwd"' in hline:
+                            try:
+                                hrow = json.loads(hline)
+                                hx = hrow.get("payload") or {}
+                                if hrow.get("type") in ("turn_context", "session_meta") and isinstance(hx.get("cwd"), str):
+                                    cwd = hx["cwd"]
+                                    break
+                            except (ValueError, KeyError, TypeError, AttributeError):
+                                continue
+                for soff in store_offs[-32:]:
+                    if type(soff) is not int or not (0 <= soff < call_window):
+                        continue
+                    f.seek(soff)
+                    sline = f.readline(131072)
+                    if not sline or not sline.endswith(b"\n"):
+                        continue
+                    try:
+                        srow = json.loads(sline)
+                        sx = srow.get("payload") or {}
+                        if sx.get("type") in ("function_call", "custom_tool_call"):
+                            sraw = sx.get("arguments") if sx.get("arguments") not in (None, "") else sx.get("input", "")
+                            sargs, scwd = _extract_codex_cmd(sraw, cwd)
+                            _update_js_store(sargs, js_store, scwd)
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        continue
             f.seek(call_window)
             if call_window > 0:
                 f.readline()  # Discard partial leading line.
@@ -1450,13 +2003,16 @@ def logs(d, path, a, s, start, emit_usage=True):
                         if prow.get("type") in ("turn_context", "session_meta") and isinstance(px.get("cwd"), str):
                             cwd = px["cwd"]
                         elif px.get("type") in ("function_call", "custom_tool_call"):
-                            pargs, pcwd = _extract_codex_cmd(px.get("arguments", px.get("input", "")), cwd)
+                            praw = px.get("arguments") if px.get("arguments") not in (None, "") else px.get("input", "")
+                            pargs, pcwd = _extract_codex_cmd(praw, cwd)
+                            pre_store = dict(js_store)
+                            _update_js_store(pargs, js_store, pcwd)
                             if pcwd == cwd:
                                 _update_vmap(pargs, vmap, cwd)
                             cid = px.get("call_id")
                             if need_call and cid:
                                 pt = int(datetime.datetime.fromisoformat(prow["timestamp"]).timestamp())
-                                calls[cid] = (pt, str(px.get("name", "")), pargs, dict(vmap), pcwd)
+                                calls[cid] = (pt, str(px.get("name", "")), pargs, dict(vmap), pcwd, pre_store)
                     else:
                         if isinstance(prow.get("cwd"), str):
                             cwd = prow["cwd"]
@@ -1515,12 +2071,12 @@ def logs(d, path, a, s, start, emit_usage=True):
                             if not matched and encoder() is not None:
                                 out_text = _flatten_output(x.get("output"))
                                 if call_info is not None:
-                                    ct, cname, cargs, cvmap, ccwd = call_info
+                                    ct, cname, cargs, cvmap, ccwd, cstore = call_info
                                     if cname in _EXEC_TOOLS:
                                         measure_shell(
                                             d, cargs, out_text, ct if ct >= start else t,
                                             a, sid, cid or (ts, t), cwd=ccwd, vmap=cvmap,
-                                            raw_sid=raw_sid,
+                                            raw_sid=raw_sid, js_store=cstore,
                                         )
                                 else:
                                     _measure_output_fallback(
@@ -1528,12 +2084,19 @@ def logs(d, path, a, s, start, emit_usage=True):
                                     )
                         continue
                     if x.get("type") in ("function_call", "custom_tool_call"):
-                        cargs, pcwd = _extract_codex_cmd(x.get("arguments", x.get("input", "")), cwd)
+                        raw_in = x.get("arguments") if x.get("arguments") not in (None, "") else x.get("input", "")
+                        cargs, pcwd = _extract_codex_cmd(raw_in, cwd)
+                        pre_store = dict(js_store)
+                        if "store(" in cargs:
+                            offs = [o for o in s.get("store_offs", []) if type(o) is int and 0 <= o < line_off][-31:]
+                            offs.append(line_off)
+                            s["store_offs"] = offs
+                        _update_js_store(cargs, js_store, pcwd)
                         if pcwd == cwd:
                             _update_vmap(cargs, vmap, cwd)
                         cid = x.get("call_id")
                         if cid:
-                            calls[cid] = (t, str(x.get("name", "")), cargs, dict(vmap), pcwd)
+                            calls[cid] = (t, str(x.get("name", "")), cargs, dict(vmap), pcwd, pre_store)
                         if emit_usage:
                             p = phase(str(x.get("name")) + " " + cargs)
                             if p != "other":

@@ -577,5 +577,67 @@ with tempfile.TemporaryDirectory() as tmp:
         meter.report(d, t0, 60)
     rep_out = buf.getvalue()
     assert 'Completed 15m windows without a follow-up · 1/1 eligible reads (100.0%)' in rep_out, rep_out
+
+    # 11. Multi-clause sed -n slices (POSIX order) + JS store()/eval(load()) workdir & incremental recovery.
+    bt = chr(96)
+    q = chr(39)
+    sed_multi_log = root / 'rollout-16161616-1616-1616-1616-161616161616.jsonl'
+    sed_multi_log.write_text(''.join(json.dumps(r) + chr(10) for r in [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'sm1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': f'sed -n {q}1,3p;10,12p{q} loop_sample.py'})}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'sm1', 'output': 'l1 w1'}},
+        {'timestamp': iso(t0 + 3), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'sm2', 'name': 'exec_command', 'arguments': json.dumps({'cmd': f'sed -n {q}5q;1,10p{q} loop_sample.py'})}},
+        {'timestamp': iso(t0 + 4), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'sm2', 'output': 'l1 w1'}},
+        {'timestamp': iso(t0 + 5), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'sm3', 'name': 'exec_command', 'arguments': json.dumps({'cmd': f'sed -n {q}1,10p;5q{q} loop_sample.py'})}},
+        {'timestamp': iso(t0 + 6), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'sm3', 'output': 'l1 w1'}},
+    ]))
+    meter.logs(d, sed_multi_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    smsid = meter.key(('Codex', '16161616-1616-1616-1616-161616161616'))
+    smgot = d.execute('select op, full, sent, paged from pairs join attribution on pair=pairs.rowid where sid=? order by pairs.rowid', (smsid,)).fetchall()
+    assert smgot == [('focus-read', 500, 30, 0), ('focus-read', 0, 20, 1), ('focus-read', 0, 25, 1)], smgot
+
+    sub2 = root / 'sub2'
+    sub2.mkdir()
+    (sub2 / 'subfile.py').write_text(''.join(f'sub2_{i} x y z\\n' for i in range(1, 31)))
+    (root / 'sub_root_only.py').write_text(''.join(f'r_{i} a b c d e\\n' for i in range(1, 51)))
+    run_def = f'store("run", {bt}async(cmd)=>(${{load("")}})({q}cd sub2; export CARGO_BUILD_JOBS=3; {q}+cmd){bt})'
+    ssh_def = f'store("run", {bt}async cmd => tools.exec_command({{cmd: {q}ssh host {q} + cmd}}){bt})'
+    js_store_log = root / 'rollout-17171717-1717-1717-1717-171717171717.jsonl'
+    js_store_rows = [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'st1', 'name': 'exec', 'arguments': 'store("", "async(cmd,o={})=>{let r=await tools.exec_command({cmd,max_output_tokens:1600,...o});text(r.output)}"); await eval(load(""))("head -n 3 sub_root_only.py")'}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'st1', 'output': 'r_1 a b c d e'}},
+        {'timestamp': iso(t0 + 3), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'st2', 'name': 'exec', 'arguments': run_def + '; await eval(load("run"))("sed -n ' + q + '1,2p;5,6p' + q + ' subfile.py")'}},
+        {'timestamp': iso(t0 + 4), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'st2', 'output': 'sub2_1 x y z'}},
+        {'timestamp': iso(t0 + 5), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'st3', 'name': 'exec', 'arguments': f'store("dir", "sub2"); await tools.exec_command({{ cmd: {bt}cd ${{load("dir")}} && tail -n 2 subfile.py{bt} }})'}},
+        {'timestamp': iso(t0 + 6), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'st3', 'output': 'sub2_30 x y z'}},
+        {'timestamp': iso(t0 + 7), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'st4', 'name': 'exec', 'arguments': 'store("both", "async cmd => tools.exec_command({cmd: ' + q + 'ssh host ' + q + ' + cmd})"); await eval(load("both"))("head -n 3 sub_root_only.py")'}},
+        {'timestamp': iso(t0 + 8), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'st4', 'output': 'r_1 a b c d e'}},
+        {'timestamp': iso(t0 + 9), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'st4b', 'name': 'exec', 'arguments': 'await eval(load("run"))("head -n 3 subfile.py"); ' + ssh_def + '; await eval(load("run"))("tail -n 2 subfile.py")'}},
+        {'timestamp': iso(t0 + 10), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'st4b', 'output': 'sub2_1 x y z'}},
+    ]
+    js_store_log.write_text(''.join(json.dumps(r) + chr(10) for r in js_store_rows))
+    st_store_state = {}
+    meter.logs(d, js_store_log, 'Codex', st_store_state, t0 - 10, emit_usage=False)
+    stsid = meter.key(('Codex', '17171717-1717-1717-1717-171717171717'))
+    stgot = d.execute('select op, full, sent, paged from pairs join attribution on pair=pairs.rowid where sid=? order by pairs.rowid', (stsid,)).fetchall()
+    # sub_root_only (300, 18, 0); sub2/subfile (120, 16, 0); tail sub2/subfile (0, 8, 1); ssh=0; st4b first call (0, 12, 1) and second blocked by ssh_def.
+    assert stgot == [('focus-read', 300, 18, 0), ('focus-read', 120, 16, 0), ('focus-read', 0, 8, 1), ('focus-read', 0, 12, 1)], stgot
+    # Redefine store("run") back to local sub2 past 150 KiB, then add >300 KiB padding so redefinition lies outside head 128 KiB and tail 256 KiB!
+    with js_store_log.open('a') as fh:
+        fh.write(chr(10).join(json.dumps({'timestamp': iso(t0 + 11), 'type': 'note', 'payload': 'a' * 500}) for _ in range(300)) + chr(10))
+        fh.write(json.dumps({'timestamp': iso(t0 + 12), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'st5_def', 'name': 'exec', 'arguments': run_def}}) + chr(10))
+        fh.write(chr(10).join(json.dumps({'timestamp': iso(t0 + 13), 'type': 'note', 'payload': 'b' * 500}) for _ in range(700)) + chr(10))
+    meter.logs(d, js_store_log, 'Codex', st_store_state, t0 - 10, emit_usage=False)
+    with js_store_log.open('a') as fh:
+        fh.write(json.dumps({'timestamp': iso(t0 + 14), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'st5', 'name': 'exec', 'arguments': 'await eval(load("run"))("head -n 3 subfile.py")'}}) + chr(10))
+        fh.write(json.dumps({'timestamp': iso(t0 + 15), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'st5', 'output': 'sub2_1 x y z'}}) + chr(10))
+    meter.logs(d, js_store_log, 'Codex', st_store_state, t0 - 10, emit_usage=False)
+    stgot2 = d.execute('select op, full, sent, paged from pairs join attribution on pair=pairs.rowid where sid=? order by pairs.rowid', (stsid,)).fetchall()
+    assert stgot2 == [('focus-read', 300, 18, 0), ('focus-read', 120, 16, 0), ('focus-read', 0, 8, 1), ('focus-read', 0, 12, 1), ('focus-read', 0, 12, 1)], stgot2
+    meter.put(d, 'js-store-state', st_store_state)
+    blob2 = ' '.join(r[0] for r in d.execute('select data from state').fetchall())
+    for forbidden in ('sub2', 'subfile.py', 'sub_root_only.py', 'CARGO_BUILD_JOBS', 'tools.exec_command'):
+        assert forbidden not in blob2, (forbidden, blob2)
     d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)
