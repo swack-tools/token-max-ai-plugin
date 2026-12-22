@@ -82,13 +82,13 @@ python3 meter/setup_meter.py start
 <section id="menubar"><h2><span class="section-number">02</span>macOS menu bar app &amp; silent meter</h2>
 <p>The optional menu bar app gives you a quick offline check of token usage, cache drops, and compact tool output across Claude, Codex, and Antigravity. No notification permissions or banners are used. <strong>All screenshots below use fake sample data.</strong></p>
 <div class="screenshot-grid">
-<figure class="visual-card"><img src="assets/menubar-strip.png" alt="Token Max menu bar strip showing ≈14.82% and tooltip with fake sample data"><figcaption>The compact menu bar title shows the estimated impact for the last hour. Hover for the tool-output summary; click to open the full breakdown.</figcaption></figure>
-<figure class="visual-card screenshot-dropdown"><img src="assets/menubar-dropdown.png" alt="Token Max dropdown popover showing fake 1h metrics across Claude, Codex, and Antigravity"><figcaption>Switch between <strong>1h</strong>, <strong>24h</strong>, and <strong>All</strong> without changing the menu bar item. Data is read with SQLite <code>PRAGMA query_only=ON</code>.</figcaption></figure>
+<figure class="visual-card"><img src="assets/menubar-strip.png" alt="Token Max menu bar strip showing ≈12.2% and tooltip with fake sample data"><figcaption>The compact menu bar title defaults to the last 24 hours and updates with your selected period. Hover for the tool-output summary; click to open the full breakdown.</figcaption></figure>
+<figure class="visual-card screenshot-dropdown"><img src="assets/menubar-dropdown.png" alt="Token Max dropdown popover showing fake 24h metrics across Claude, Codex, and Antigravity"><figcaption>Switch between <strong>1h</strong>, <strong>24h</strong>, and <strong>All</strong> to update both the menu bar and popover. Data is read with SQLite <code>PRAGMA query_only=ON</code>.</figcaption></figure>
 </div>
 <h3>How the numbers work</h3>
 <div class="table-scroll"><table><thead><tr><th>Metric</th><th>Formula</th><th>What it means</th></tr></thead><tbody>
 <tr><td><strong>Tool output %</strong></td><td><code>100 × (full − emitted) / full</code></td><td>Measures how much smaller compact CLI output was than its full baseline using offline <code>o200k_base</code> tokens.</td></tr>
-<tr><td><strong>All sessions · estimate</strong></td><td><code>100 × D / (observed + D)</code></td><td>Estimates how much linked tool reductions (<code>D</code>) changed total tracked usage, assuming each full output would enter context once.</td></tr>
+<tr><td><strong>All sessions · savings</strong></td><td><code>100 × D / (fresh + output + D)</code></td><td>Compares <code>1×</code> avoided tool output (<code>D</code>) against <code>1×</code> fresh input plus output, excluding repeated cached prompt replays.</td></tr>
 <tr><td><strong>Cache drop</strong></td><td><code>input ≥ 20k</code> and <code>cache = 0</code></td><td>Flags a request with zero cache reads immediately after a cached hit in the same log, noting model switches or idle gaps ≥15 min.</td></tr>
 <tr><td><strong>Large request</strong></td><td><code>input ≥ 100k</code></td><td>Reminds you to batch lookups and hand off at a safe task boundary when context grows large.</td></tr>
 </tbody></table></div>
@@ -98,7 +98,7 @@ python3 meter/setup_meter.py start
 token-meter --minutes 60   # last hour
 token-meter --all          # all tracked history
 tm-prkit read build.log --match 'ERROR:'</code></pre>
-<p>The background collector runs once per minute while logged in and stores only counters, timestamps, labels, and hashed identifiers in <code>counts.db</code>. Prompts, filenames, commands, and tool bodies are never stored. Ordinary tool calls bypass comparisons.</p>
+<p>The background collector runs once per minute while logged in and stores only counters, timestamps, labels, and hashed identifiers in <code>counts.db</code>. Prompts, filenames, commands, and tool bodies are never stored. The collector also measures bounded file reads, scoped file searches, quiet-monitor logs, capped tool outputs, and unwrapped PR Kit calls from local session logs.</p>
 </section>
 <section id="token-focus"><h2><span class="section-number">03</span>Token Focus (<code>tm-focus</code>)</h2>
 <p><code>token-focus</code> keeps repository exploration small. Use literal search to rank files first, then read only the lines around the match. All examples below use a fake repository.</p>

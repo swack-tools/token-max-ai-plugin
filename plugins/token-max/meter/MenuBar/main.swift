@@ -8,13 +8,15 @@ struct Metrics {
     var large = 0, drops = 0, exposure = 0, switches = 0, gaps = 0
     var cacheRate: String { input == 0 ? "—" : String(format:"%.1f%%",100 * Double(cached) / Double(input)) }
     var saved: Int { full - sent }
+    var fresh: Int { max(0, input - cached) }
+    var active: Int { fresh + output }
     var seen: Int { input + output }
     func estimatedRate(against tokens: Int) -> String {
         let baseline = tokens + saved
         guard samples > 0, full > 0, tokens > 0, baseline > 0 else { return "—" }
         let rate = 100 * Double(saved) / Double(baseline)
-        if rate != 0 && abs(rate) < 0.005 { return rate < 0 ? ">−0.01%" : "<0.01%" }
-        return String(format: "%.2f%%", rate)
+        if rate != 0 && abs(rate) < 0.05 { return rate < 0 ? ">−0.1%" : "<0.1%" }
+        return String(format: "%.1f%%", rate)
     }
     var percent: String {
         guard full > 0 else { return "—" }
@@ -38,8 +40,14 @@ struct Snapshot {
         }.joined(separator:"\n")
     }
     var linked = Metrics()
-    var estimate: String { linked.estimatedRate(against:total.seen) }
-    var headline: String { estimate == "—" ? "TM —" : "≈" + estimate }
+    var estimate: String {
+        if total.samples == 0 && total.active > 0 { return "0.0%" }
+        return linked.estimatedRate(against: total.active)
+    }
+    var headline: String {
+        if estimate == "—" { return "TM —" }
+        return total.samples == 0 ? "0.0%" : "≈" + estimate
+    }
     var last = 0
     var error: String?
     var stale: Bool { Date().timeIntervalSince1970 - Double(last) > 180 }
@@ -81,7 +89,7 @@ struct Snapshot {
         while true {
             let result = sqlite3_step(stmt)
             if result == SQLITE_DONE {
-                for (client,v) in clients where client != "Unattributed" && v.seen > 0 {
+                for (client,v) in clients where client != "Unattributed" && v.active > 0 {
                     snap.linked.add(v)
                 }
                 return snap
@@ -104,8 +112,20 @@ struct Snapshot {
 }
 
 @MainActor final class Dashboard: ObservableObject {
+    static let periodKey = "selectedWindowSeconds"
     @Published var snap = Snapshot()
-    @Published var window = 3600 { didSet { refresh() } }
+    @Published var window: Int = {
+        if UserDefaults.standard.object(forKey: periodKey) != nil {
+            let saved = UserDefaults.standard.integer(forKey: periodKey)
+            if [3600, 86400, 0].contains(saved) { return saved }
+        }
+        return 86400
+    }() {
+        didSet {
+            UserDefaults.standard.set(window, forKey: Self.periodKey)
+            refresh()
+        }
+    }
     var status: NSStatusItem!
     var timer: Timer?
     private var previous = [Int:Snapshot]()
@@ -119,12 +139,19 @@ struct Snapshot {
         previous[period] = next
         return next
     }
+    var periodLabel: String {
+        switch window {
+        case 3600: return "Last hour"
+        case 86400: return "Last 24 hours"
+        default: return "All tracked history"
+        }
+    }
     func refresh() {
-        let hour = load(3600)
-        snap = window == 3600 ? hour : load(window)
-        let title = hour.error == nil ? hour.headline : (previous[3600] == nil ? "!" : hour.headline + " ⚠")
-        status.button?.title = " " + title + (hour.stale && hour.error == nil ? " ⚠" : "")
-        status.button?.toolTip = hour.error ?? "Last hour\nTool output reduction: \(hour.total.percent)\nEstimated impact across tracked sessions: \(hour.estimate)"
+        let current = load(window)
+        snap = current
+        let title = current.error == nil ? current.headline : (previous[window] == nil ? "!" : current.headline + " ⚠")
+        status.button?.title = " " + title + (current.stale && current.error == nil ? " ⚠" : "")
+        status.button?.toolTip = current.error ?? "\(periodLabel)\nTool output reduction: \(current.total.percent)\nEstimated token savings: \(current.estimate)"
     }
 }
 struct Panel: View {
@@ -146,12 +173,12 @@ struct Panel: View {
                         VStack(alignment:.leading,spacing:3) {
                             Text(name).fontWeight(.medium).lineLimit(2).help(s.skillClients[name] == nil ? name : s.breakdown(name))
                             if v.input+v.output>0 {
-                                Text("\(v.seen.formatted()) seen · \(v.cacheRate) cached").font(.caption).foregroundStyle(.secondary)
+                                Text("\(v.active.formatted()) fresh+out · \(v.cacheRate) cached").font(.caption).foregroundStyle(.secondary)
                                 if v.large + v.drops > 0 {
                                     Text("\(v.large) large · \(v.drops) drops").font(.caption).foregroundStyle(.secondary)
                                 }
                                 if v.samples > 0 {
-                                    Text("Session estimate  \(v.estimatedRate(against:v.seen))").font(.caption).foregroundStyle(.secondary)
+                                    Text("Estimated savings  \(v.estimatedRate(against:v.active))").font(.caption).foregroundStyle(.secondary)
                                 }
                             } else {
                                 Text(v.samples == 0 ? "No samples" : "\(v.full.formatted()) full → \(v.sent.formatted()) sent").font(.caption).foregroundStyle(.secondary)
@@ -189,20 +216,26 @@ struct Panel: View {
                 Divider()
                 VStack(alignment:.leading,spacing:6) {
                     HStack {
-                        Text("All sessions · estimate").font(.headline)
+                        Text("All sessions · savings").font(.headline)
                         Spacer()
                         Text(s.estimate).font(.title2.bold()).foregroundStyle(s.linked.saved < 0 ? Color.orange : .blue)
                     }
-                    Text("\(m.seen.formatted()) tokens observed across harnesses")
-                    if s.estimate != "—" {
-                        Text("\(abs(s.linked.saved).formatted()) \(s.linked.saved < 0 ? "extra" : "avoided") if each linked output was read once")
-                    } else { Text("Waiting for usage and linked tool output") }
+                    Text("\(m.active.formatted()) fresh + output tokens (\(m.seen.formatted()) with cache)")
+                    if s.linked.samples > 0 && s.estimate != "—" {
+                        Text("\(abs(s.linked.saved).formatted()) \(s.linked.saved < 0 ? "extra" : "fresh tokens avoided") on entry")
+                    } else if m.active > 0 && m.samples == 0 {
+                        Text("No bounded reads, searches, or PR Kit calls in this window").foregroundStyle(.secondary)
+                    } else if m.samples > 0 {
+                        Text("Waiting for matching harness usage").foregroundStyle(.secondary)
+                    } else {
+                        Text("No session activity in this window").foregroundStyle(.secondary)
+                    }
                     if m.samples > s.linked.samples {
                         Text("\(m.samples-s.linked.samples) comparisons excluded without matching harness usage").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
-            if s.error == nil || s.last > 0 { HStack { stat("Input",m.input);stat("Cached input",m.cached);stat("Output",m.output) } }
+            if s.error == nil || s.last > 0 { HStack { stat("Fresh input",m.fresh);stat("Cached input",m.cached);stat("Output",m.output) } }
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:14) {
@@ -221,7 +254,7 @@ struct Panel: View {
                     }
                     if !s.groups.isEmpty { Divider();section("Harness & model",s.groups) }
                     if !s.phases.isEmpty { Divider();section("Workflow",s.phases) }
-                    Text("Tool reductions use offline o200k counts. All sessions estimates their impact including cached input. It assumes every linked full response would enter context once. Actual billing savings are unknown.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    Text("Tool reductions use offline o200k counts. All sessions compares 1× avoided tool output against 1× fresh input + output (excluding repeated cache reads). Actual billing savings depend on cache reuse and provider pricing.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }.padding(.trailing,6)
             }.frame(height:216)
             Divider()
@@ -278,13 +311,20 @@ struct Panel: View {
     }
 }
 if CommandLine.arguments.contains("--check") {
-    let snap=Snapshot.read(3600,file:CommandLine.arguments.dropFirst(2).first ?? root.appendingPathComponent("counts.db").path)
-    if let err=snap.error {print(err);exit(1)}
-    if CommandLine.arguments.contains("--detail") {
-        for (k,v) in snap.skills.sorted(by: { $0.key < $1.key }) { print(k,v.saved,v.samples) }
-        print("Signals",snap.total.cacheRate,snap.total.large,snap.total.drops,snap.total.exposure)
+    let args = Array(CommandLine.arguments.dropFirst())
+    var window = 3600
+    if let idx = args.firstIndex(of: "--window"), idx + 1 < args.count, let parsed = Int(args[idx + 1]) {
+        window = parsed
     }
-    print(snap.total.percent,snap.total.saved,snap.groups.keys.sorted(),snap.phases.keys.sorted(),snap.estimate,snap.linked.saved,snap.total.seen)
+    let skipIndices = Set([args.firstIndex(of: "--check"), args.firstIndex(of: "--detail"), args.firstIndex(of: "--window"), args.firstIndex(of: "--window").map { $0 + 1 }].compactMap { $0 })
+    let dbFile = args.enumerated().first(where: { !skipIndices.contains($0.offset) })?.element ?? root.appendingPathComponent("counts.db").path
+    let snap = Snapshot.read(window, file: dbFile)
+    if let err = snap.error { print(err); exit(1) }
+    if CommandLine.arguments.contains("--detail") {
+        for (k, v) in snap.skills.sorted(by: { $0.key < $1.key }) { print(k, v.saved, v.samples) }
+        print("Signals", snap.total.cacheRate, snap.total.large, snap.total.drops, snap.total.exposure)
+    }
+    print(snap.total.percent, snap.total.saved, snap.groups.keys.sorted(), snap.phases.keys.sorted(), snap.estimate, snap.linked.saved, snap.total.active)
     exit(0)
 }
 let application=NSApplication.shared

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import argparse, datetime, fcntl, hashlib, json, os, re, sqlite3, time
+import argparse, datetime, fcntl, hashlib, json, os, re, sqlite3, stat, time
 from pathlib import Path
 from contextlib import closing
 from wire import fields
@@ -7,10 +7,502 @@ from wire import fields
 os.umask(0o077)
 B = Path(__file__).resolve().parent
 H = Path.home()
+MAX_SAMPLE = 1_048_576
+_ENCODER_LOADED = False
+_ENCODER = None
+_RE_REPEAT = re.compile(r"(.)\1{4095}")
+_RE_SSH_REMOTE = re.compile(r'\bssh\b[ \t]+[^\n;|&`]*?(["\'])(?:\\.|(?!\1).)*\1')
+_RE_HEREDOC = re.compile(r"<<-?[ \t]*['\"]?([A-Za-z_]\w*)['\"]?[^\n]*\n.*?\n[ \t]*\1(?=[ \t]*(?:\n|$))", re.S)
+_RE_ASSIGN = re.compile(r'(?:^|[;\s\'"`])([A-Za-z_]\w*)=([^\s;\'"`\\]+)')
+_RE_CAT = re.compile(r'\bcat[ \t]+([^;|&\n>`]+)')
+_RE_SED_SLICE = re.compile(r"""(?<!\|)[ \t]*\bsed[ \t]+-n[ \t]+(?:\\?['"])?(\d+),(\d+|\$)p(?:\\?['"])?[ \t]+([^\s;|&"'`\\><]+)""")
+_RE_HEAD_TAIL = re.compile(r"""(?<!\|)[ \t]*\b(head|tail)[ \t]+(?:-n[ \t]*|-)?(\d+)[ \t]+([^\s;|&"'`\\><]+)""")
+_RE_RG_GREP = re.compile(r"""(?<!\|)[ \t]*\b(rg|grep)\b([^;|&\n`]+)""")
+_RE_QUIET_LOG = re.compile(r"logs=(/[^\s\"'\\]+/\.codex/quiet-logs/[^\s\"'\\]+)")
+_RE_TRUNC_JSON = re.compile(r'"original_token_count"\s*:\s*(\d+)\s*,\s*"output"\s*:\s*"((?:\\.|[^"\\])*)"')
+_RE_TRUNC_WARN = re.compile(r"Warning: truncated output \(original token count: (\d+)\)")
+_RE_PRKIT_CMD = re.compile(r"(?:prkit(?:_cli\.py)?|-m[ \t]+prkit)[ \t]+(show|refresh|delta|watch|turn)[ \t]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)[ \t]+(\d+)")
+_SKIP_ASSIGN_KEYS = frozenset({"cmd", "max_output_tokens", "yield_time_ms", "session_id", "offset", "limit", "radius"})
 
 
 def key(s):
     return hashlib.sha256(str(s).encode()).digest()[:16]
+
+
+def encoder():
+    global _ENCODER_LOADED, _ENCODER
+    if _ENCODER_LOADED:
+        return _ENCODER
+    _ENCODER_LOADED = True
+    cache_dir = None
+    for cand in (
+        B / "cache",
+        Path(__file__).resolve().parent / "cache",
+        H / ".local/share/token-max-meter/cache",
+    ):
+        try:
+            if cand.is_dir() and any(p.is_file() for p in cand.iterdir()):
+                cache_dir = cand
+                break
+        except OSError:
+            continue
+    if cache_dir is None:
+        return None
+    try:
+        import tiktoken, tiktoken.load
+
+        os.environ["TIKTOKEN_CACHE_DIR"] = str(cache_dir)
+        orig_read = tiktoken.load.read_file
+
+        def offline(*args, **kwargs):
+            raise ValueError("offline")
+
+        tiktoken.load.read_file = offline
+        try:
+            _ENCODER = tiktoken.get_encoding("o200k_base")
+        finally:
+            tiktoken.load.read_file = orig_read
+    except Exception:
+        _ENCODER = None
+    return _ENCODER
+
+
+def count_tokens(text):
+    if (
+        not isinstance(text, str)
+        or not text
+        or len(text) > MAX_SAMPLE
+        or "\x00" in text
+        or _RE_REPEAT.search(text)
+    ):
+        return None
+    enc = encoder()
+    if enc is None:
+        return None
+    try:
+        return len(enc.encode_ordinary(text))
+    except Exception:
+        return None
+
+
+def read_local_text(path_str):
+    if not isinstance(path_str, str) or not path_str:
+        return None, None
+    try:
+        st = os.stat(path_str)
+        if not stat.S_ISREG(st.st_mode) or not (0 < st.st_size <= MAX_SAMPLE):
+            return None, None
+        with open(path_str, "rb") as fh:
+            raw = fh.read(MAX_SAMPLE + 1)
+        if len(raw) > MAX_SAMPLE or b"\x00" in raw:
+            return None, None
+        txt = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None, None
+    tok = count_tokens(txt)
+    if tok is None:
+        return None, None
+    return txt, tok
+
+
+def has_recent_baseline(d, ref, t):
+    return (
+        d.execute(
+            "select 1 from pairs where ref=? and t between ? and ? and op like 'focus-%' and full>0 limit 1",
+            (ref, t - 900, t + 5),
+        ).fetchone()
+        is not None
+    )
+
+
+def record_auto_pair(
+    d,
+    t,
+    op,
+    phase_name,
+    client,
+    sid,
+    digest_seed,
+    full_tok,
+    sent_tok,
+    ref=None,
+    n=1,
+    dedup_ref=True,
+):
+    if (
+        full_tok is None
+        or sent_tok is None
+        or full_tok < 0
+        or sent_tok < 0
+    ):
+        return False
+    digest = key(("auto", client, sid, digest_seed))
+    if d.execute("select 1 from attribution where digest=? limit 1", (digest,)).fetchone():
+        return False
+    if dedup_ref and ref is not None and op.startswith("focus-"):
+        if has_recent_baseline(d, ref, t):
+            baseline, paged = 0, 1
+        else:
+            baseline, paged = full_tok, 0
+    else:
+        baseline = full_tok
+        paged = 1 if (ref is not None and op.startswith("focus-") and baseline == 0) else 0
+    cur = d.execute(
+        "insert into pairs values(?,?,?,?,?,?,?,?)",
+        (t, op, phase_name, ref, baseline, sent_tok, paged, n),
+    )
+    d.execute(
+        "insert into attribution values(?,?,?,?)",
+        (cur.lastrowid, client, sid, digest),
+    )
+    return True
+
+
+def _flatten_output(result):
+    if isinstance(result, list):
+        return "".join(
+            item.get("text", "")
+            for item in result
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+        )
+    if isinstance(result, str):
+        return result
+    return "" if result is None else str(result)
+
+
+def _extract_codex_cmd(raw_args, default_cwd):
+    obj = None
+    if isinstance(raw_args, dict):
+        obj = raw_args
+    elif isinstance(raw_args, str) and raw_args.lstrip().startswith("{"):
+        try:
+            parsed = json.loads(raw_args)
+            if isinstance(parsed, dict):
+                obj = parsed
+        except (ValueError, TypeError):
+            obj = None
+    if obj is not None:
+        cwd = default_cwd
+        for ck in ("workdir", "cwd"):
+            if isinstance(obj.get(ck), str) and obj[ck]:
+                cwd = obj[ck]
+                break
+        if isinstance(obj.get("cmd"), str):
+            return obj["cmd"], cwd
+        cmd_val = obj.get("command")
+        if isinstance(cmd_val, str):
+            return cmd_val, cwd
+        if isinstance(cmd_val, list) and cmd_val:
+            if (
+                len(cmd_val) >= 3
+                and isinstance(cmd_val[1], str)
+                and cmd_val[1] in ("-c", "-lc")
+                and isinstance(cmd_val[2], str)
+            ):
+                return cmd_val[2], cwd
+            return " ".join(str(x) for x in cmd_val), cwd
+        return (raw_args if isinstance(raw_args, str) else json.dumps(obj)), cwd
+    return ("" if raw_args is None else str(raw_args)), default_cwd
+
+
+def _update_vmap(args, vmap):
+    if not isinstance(args, str) or "=" not in args:
+        return
+    home_s = str(H)
+    for m in _RE_ASSIGN.finditer(args):
+        k, v = m.group(1), m.group(2)
+        if k in _SKIP_ASSIGN_KEYS:
+            continue
+        for vk, vv in list(vmap.items()):
+            v = v.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
+        v = v.replace("$HOME", home_s)
+        if v == "~" or v.startswith("~/"):
+            v = home_s + v[1:]
+        vmap[k] = v
+
+
+def _resolve_local_path(raw_p, cwd, vmap):
+    if not isinstance(raw_p, str):
+        return None
+    raw_p = raw_p.strip("'\"`")
+    if not raw_p or raw_p.startswith("-"):
+        return None
+    if vmap and "$" in raw_p:
+        for vk, vv in vmap.items():
+            raw_p = raw_p.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
+    raw_p = raw_p.replace("$HOME", str(H))
+    if any(ch in raw_p for ch in "*?{}[]$"):
+        return None
+    raw_p = os.path.expanduser(raw_p)
+    if not os.path.isabs(raw_p):
+        if not cwd:
+            return None
+        raw_p = os.path.normpath(os.path.join(cwd, raw_p))
+    try:
+        st = os.stat(raw_p)
+        if stat.S_ISREG(st.st_mode) and 0 < st.st_size <= MAX_SAMPLE:
+            return raw_p
+    except OSError:
+        return None
+    return None
+
+
+def _measure_output_fallback(d, out_text, t, client, sid, call_key):
+    if not out_text:
+        return False
+    recorded = False
+    for idx, qm in enumerate(_RE_QUIET_LOG.finditer(out_text)):
+        qdir_str = qm.group(1)
+        qdir = Path(qdir_str)
+        try:
+            if not qdir.is_dir():
+                continue
+            chunks = []
+            total_sz = 0
+            for qf in sorted(qdir.iterdir()):
+                if qf.name == "events.jsonl":
+                    continue
+                st = qf.stat()
+                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_SAMPLE:
+                    continue
+                total_sz += st.st_size
+                if total_sz > MAX_SAMPLE:
+                    break
+                chunks.append(qf.read_text(errors="ignore"))
+            if not chunks or total_sz > MAX_SAMPLE:
+                continue
+            ft = count_tokens("".join(chunks))
+            ot = count_tokens(out_text)
+            if ft is None or ot is None:
+                continue
+            st_tok = min(ot, 80)
+            if ft > st_tok:
+                ref = key((sid, key(qdir_str)))
+                if record_auto_pair(
+                    d, t, "focus-read", "other", client, sid,
+                    (call_key, "quiet", idx), ft, st_tok, ref=ref,
+                ):
+                    recorded = True
+        except OSError:
+            continue
+    if recorded:
+        return True
+    seen_chunks = 0
+    for idx, jm in enumerate(_RE_TRUNC_JSON.finditer(out_text)):
+        orig = int(jm.group(1))
+        try:
+            body = json.loads('"' + jm.group(2) + '"')
+        except Exception:
+            body = jm.group(2)
+        st_tok = count_tokens(body)
+        if st_tok is not None and orig > st_tok:
+            if record_auto_pair(
+                d, t, "focus-read", "other", client, sid,
+                (call_key, "trunc-json", idx), orig, st_tok,
+            ):
+                recorded = True
+            seen_chunks += 1
+    if not seen_chunks:
+        for idx, wm in enumerate(_RE_TRUNC_WARN.finditer(out_text)):
+            orig = int(wm.group(1))
+            st_tok = count_tokens(out_text)
+            if st_tok is not None and orig > st_tok:
+                if record_auto_pair(
+                    d, t, "focus-read", "other", client, sid,
+                    (call_key, "trunc-warn", idx), orig, st_tok,
+                ):
+                    recorded = True
+    return recorded
+
+
+def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key):
+    prkit_home = Path(os.environ.get("PRKIT_HOME", H / ".local/state/prkit"))
+    if out_text:
+        for line in out_text.splitlines():
+            sline = line.strip()
+            if len(sline) < 20 or not sline.startswith("{") or not sline.endswith("}"):
+                continue
+            try:
+                obj = json.loads(sline)
+            except Exception:
+                continue
+            if (
+                isinstance(obj, dict)
+                and isinstance(obj.get("handle"), str)
+                and isinstance(obj.get("offset"), int)
+                and not isinstance(obj.get("offset"), bool)
+                and re.fullmatch(r"@[0-9a-f]{64}", obj["handle"])
+            ):
+                h = obj["handle"][1:]
+                ref = key((sid, h))
+                if obj["offset"] == 0:
+                    body, _ = read_local_text(str(prkit_home / "pages" / h))
+                    if body is None:
+                        continue
+                    unnum = re.sub(r"(?m)^\d+ ", "", body)
+                    full_tok = count_tokens(unnum)
+                    sent_tok = count_tokens(sline + "\n")
+                    if full_tok is not None and sent_tok is not None:
+                        p = phase(cmd + " " + body[:2048])
+                        if record_auto_pair(
+                            d, t, "read", p, client, sid,
+                            (call_key, "prkit-read", h), full_tok, sent_tok, ref=ref,
+                        ):
+                            return True
+                elif obj["offset"] > 0:
+                    row = d.execute(
+                        "select phase from pairs where ref=? and op='read' order by rowid desc limit 1",
+                        (ref,),
+                    ).fetchone()
+                    if row:
+                        sent_tok = count_tokens(sline + "\n")
+                        if sent_tok is not None:
+                            if record_auto_pair(
+                                d, t, "page", row[0], client, sid,
+                                (call_key, "prkit-page", h, obj["offset"]),
+                                0, sent_tok, ref=ref, dedup_ref=False,
+                            ):
+                                return True
+    m = _RE_PRKIT_CMD.search(cmd)
+    if m and out_text:
+        subcmd, repo, num_s = m.group(1), m.group(2).lower(), m.group(3)
+        ledger = prkit_home / "ledger.db"
+        if ledger.is_file():
+            if repo.count("/") == 1:
+                repo = "github.com/" + repo
+            rec_key = f"{repo}/{int(num_s)}"
+            try:
+                with closing(
+                    sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True, timeout=0.1)
+                ) as ldb:
+                    row = ldb.execute(
+                        "select data from records where id=?", (rec_key,)
+                    ).fetchone()
+                if row:
+                    rec = json.loads(row[0])
+                    pr = rec.get("pr")
+                    if isinstance(pr, dict):
+                        compact = json.dumps(pr, ensure_ascii=False, separators=(",", ":")) + "\n"
+                        full_tok = count_tokens(compact)
+                        sent_tok = count_tokens(out_text)
+                        if full_tok and sent_tok is not None:
+                            p = {"delta": "review", "watch": "CI", "turn": "merge"}.get(subcmd, "PR")
+                            if record_auto_pair(
+                                d, t, subcmd, p, client, sid,
+                                (call_key, "prkit-cmd", subcmd, rec_key), full_tok, sent_tok,
+                            ):
+                                return True
+            except (sqlite3.Error, ValueError, TypeError, OSError):
+                pass
+    return False
+
+
+def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=None):
+    if encoder() is None:
+        return False
+    recorded = False
+    if isinstance(cmd, str) and cmd:
+        if _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key):
+            recorded = True
+        exec_args = _RE_HEREDOC.sub("", cmd)
+        exec_args = _RE_SSH_REMOTE.sub("", exec_args)
+        full_cats = set()
+        for cm in _RE_CAT.finditer(exec_args):
+            if exec_args[cm.end():cm.end() + 20].lstrip().startswith("|"):
+                continue
+            for tok_p in cm.group(1).split():
+                rp = _resolve_local_path(tok_p, cwd, vmap)
+                if rp:
+                    full_cats.add(rp)
+        file_cache = {}
+
+        def cached_read(fp):
+            if fp not in file_cache:
+                file_cache[fp] = read_local_text(fp)
+            return file_cache[fp]
+
+        for idx, sm in enumerate(_RE_SED_SLICE.finditer(exec_args)):
+            fp = _resolve_local_path(sm.group(3), cwd, vmap)
+            if not fp or fp in full_cats:
+                continue
+            txt, ft = cached_read(fp)
+            if txt is None or not ft:
+                continue
+            lines = txt.splitlines(True)
+            a_ln = max(1, int(sm.group(1)))
+            b_ln = len(lines) if sm.group(2) == "$" else min(len(lines), int(sm.group(2)))
+            if a_ln == 1 and b_ln >= len(lines):
+                continue
+            sub_tok = count_tokens("".join(lines[a_ln - 1:b_ln]))
+            if sub_tok is not None and sub_tok < ft:
+                ref = key((sid, key(txt)))
+                if record_auto_pair(
+                    d, t, "focus-read", "other", client, sid,
+                    (call_key, "sed", idx, ref.hex()), ft, sub_tok, ref=ref,
+                ):
+                    recorded = True
+
+        for idx, hm in enumerate(_RE_HEAD_TAIL.finditer(exec_args)):
+            fp = _resolve_local_path(hm.group(3), cwd, vmap)
+            if not fp or fp in full_cats:
+                continue
+            txt, ft = cached_read(fp)
+            if txt is None or not ft:
+                continue
+            lines = txt.splitlines(True)
+            n_ln = int(hm.group(2))
+            if n_ln >= len(lines):
+                continue
+            sub = "".join(lines[:n_ln] if hm.group(1) == "head" else lines[-n_ln:])
+            sub_tok = count_tokens(sub)
+            if sub_tok is not None and sub_tok < ft:
+                ref = key((sid, key(txt)))
+                if record_auto_pair(
+                    d, t, "focus-read", "other", client, sid,
+                    (call_key, hm.group(1), idx, ref.hex()), ft, sub_tok, ref=ref,
+                ):
+                    recorded = True
+
+        for idx, gm in enumerate(_RE_RG_GREP.finditer(exec_args)):
+            parts = [w for w in gm.group(2).split() if w and not w.startswith("-")]
+            if len(parts) < 2:
+                continue
+            cand_files = []
+            for w in parts[1:]:
+                fp = _resolve_local_path(w, cwd, vmap)
+                if fp and fp not in full_cats and fp not in cand_files:
+                    cand_files.append(fp)
+            if not cand_files:
+                continue
+            out_tok = count_tokens(out_text) or 0
+            sent_tok = max(1, min(out_tok, 2500))
+            temp_bases = []
+            for fp in cand_files:
+                txt, ft = cached_read(fp)
+                if txt is not None and ft:
+                    temp_bases.append((txt, ft))
+            if temp_bases and sum(x[1] for x in temp_bases) > sent_tok:
+                seen_refs = set()
+                wrote_any = False
+                for fidx, (txt, ft) in enumerate(temp_bases):
+                    r = key((sid, key(txt)))
+                    if r in seen_refs:
+                        continue
+                    seen_refs.add(r)
+                    s_part = sent_tok if not wrote_any else 0
+                    if record_auto_pair(
+                        d, t, "focus-search", "other", client, sid,
+                        (call_key, "rg", idx, fidx, r.hex()), ft, s_part,
+                        ref=r, dedup_ref=True,
+                    ):
+                        wrote_any = True
+                if wrote_any:
+                    recorded = True
+                    break
+
+    if not recorded:
+        recorded = _measure_output_fallback(d, out_text, t, client, sid, call_key)
+    return recorded
 
 
 def connect():
@@ -89,26 +581,38 @@ def context(d, sid, t, model):
 
 def identify(d, result, t, a, sid):
     if isinstance(result, list):
+        matched = False
         for item in result:
             if isinstance(item, dict):
-                identify(d, item.get("text"), t, a, sid)
-        return
+                if identify(d, item.get("text"), t, a, sid):
+                    matched = True
+        return matched
     if not isinstance(result, str) or len(result) > 100000:
-        return
+        return False
+    matched = False
     for line in result.splitlines():
         line = line.strip()
         if len(line) < 15 or not line.startswith("{") or not line.endswith("}"):
             continue
+        dig = key(line)
         matches = d.execute(
             """select pair from attribution join pairs on pairs.rowid=pair
                  where digest=? and pairs.t between ? and ? and (client is null or client=?) and sid is null limit 2""",
-            (key(line), t - 180, t + 3, a),
+            (dig, t - 180, t + 5, a),
         ).fetchall()
         if len(matches) == 1:
             d.execute(
                 "update attribution set client=?, sid=? where pair=?",
                 (a, sid, matches[0][0]),
             )
+            matched = True
+        elif d.execute(
+            """select 1 from attribution join pairs on pairs.rowid=pair
+                 where digest=? and pairs.t between ? and ? limit 1""",
+            (dig, t - 180, t + 5),
+        ).fetchone():
+            matched = True
+    return matched
 
 
 def event(d, id, t, a, p, i, c, o, model=None, state=None):
@@ -135,12 +639,62 @@ def event(d, id, t, a, p, i, c, o, model=None, state=None):
     )
 
 
-def logs(d, path, a, s, start):
+def logs(d, path, a, s, start, emit_usage=True):
     sid = key((a, path.stem[-36:]))
+    cwd = None
+    vmap = {}
+    calls = {}
     with path.open("rb") as f:
-        if s.get("pos", 0) > os.fstat(f.fileno()).st_size:
+        size = os.fstat(f.fileno()).st_size
+        pos = s.get("pos", 0)
+        if pos > size:
             s.clear()
-        f.seek(s.get("pos", 0))
+            pos = 0
+        if pos > 0:
+            # Lightweight in-memory pre-pass for cwd, shell vars, and recent call args.
+            # Never persist paths, commands, or tool bodies in state.
+            call_window = max(0, pos - 262144)
+            while f.tell() < pos:
+                off = f.tell()
+                pline = f.readline()
+                if not pline or not pline.endswith(b"\n"):
+                    break
+                need_cwd = b'"cwd"' in pline
+                need_assign = (
+                    a == "Codex"
+                    and b"=" in pline
+                    and (b'function_call"' in pline or b'tool_call"' in pline)
+                )
+                need_call = off >= call_window and (
+                    (a == "Codex" and (b'function_call"' in pline or b'tool_call"' in pline))
+                    or (a == "Claude" and b'"tool_use"' in pline)
+                )
+                if not (need_cwd or need_assign or need_call):
+                    continue
+                try:
+                    prow = json.loads(pline)
+                    px = prow.get("payload") or {}
+                    if a == "Codex":
+                        if prow.get("type") in ("turn_context", "session_meta") and isinstance(px.get("cwd"), str):
+                            cwd = px["cwd"]
+                        elif px.get("type") in ("function_call", "custom_tool_call"):
+                            pargs, pcwd = _extract_codex_cmd(px.get("arguments", px.get("input", "")), cwd)
+                            _update_vmap(pargs, vmap)
+                            cid = px.get("call_id")
+                            if need_call and cid:
+                                pt = int(datetime.datetime.fromisoformat(prow["timestamp"]).timestamp())
+                                calls[cid] = (pt, str(px.get("name", "")), pargs, dict(vmap), pcwd)
+                    else:
+                        if isinstance(prow.get("cwd"), str):
+                            cwd = prow["cwd"]
+                        if need_call and prow.get("type") == "assistant":
+                            pt = int(datetime.datetime.fromisoformat(prow["timestamp"]).timestamp())
+                            for v in prow.get("message", {}).get("content", []):
+                                if isinstance(v, dict) and v.get("type") == "tool_use" and v.get("id"):
+                                    calls[v["id"]] = (pt, str(v.get("name", "")), v.get("input") or {}, cwd)
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+            f.seek(pos)
         while line := f.readline():
             if not line.endswith(b"\n"):
                 break
@@ -149,6 +703,7 @@ def logs(d, path, a, s, start):
                 b"token_count" in line
                 or b"token_usage_record" in line
                 or b'"turn_context"' in line
+                or b'"session_meta"' in line
                 or b'tool_call_output"' in line
                 or b'"function_call_output"' in line
                 or b'tool_call"' in line
@@ -159,6 +714,8 @@ def logs(d, path, a, s, start):
                 a == "Claude"
                 and b'"usage"' not in line
                 and b'"tool_result"' not in line
+                and b'"tool_use"' not in line
+                and b'"cwd"' not in line
             ):
                 continue
             try:
@@ -167,28 +724,52 @@ def logs(d, path, a, s, start):
                 t = int(datetime.datetime.fromisoformat(ts).timestamp())
                 if a == "Codex":
                     x = row.get("payload") or {}
-                    if row.get("type") == "turn_context":
-                        s["model"] = model_name(x.get("model"))
-                        context(d, sid, t, s["model"])
+                    if row.get("type") in ("turn_context", "session_meta"):
+                        if isinstance(x.get("cwd"), str):
+                            cwd = x["cwd"]
+                        if row.get("type") == "turn_context" and emit_usage:
+                            s["model"] = model_name(x.get("model"))
+                            context(d, sid, t, s["model"])
                         continue
-                    if x.get("type") in ("function_call_output","custom_tool_call_output"):
+                    if x.get("type") in ("function_call_output", "custom_tool_call_output"):
                         if t >= start:
-                            identify(d, x.get("output"), t, a, sid)
+                            matched = identify(d, x.get("output"), t, a, sid)
+                            if not matched and encoder() is not None:
+                                cid = x.get("call_id")
+                                out_text = _flatten_output(x.get("output"))
+                                call_info = calls.pop(cid, None) if cid else None
+                                if call_info is not None:
+                                    ct, _, cargs, cvmap, ccwd = call_info
+                                    measure_shell(
+                                        d, cargs, out_text, ct if ct >= start else t,
+                                        a, sid, cid or (ts, t), cwd=ccwd, vmap=cvmap,
+                                    )
+                                else:
+                                    _measure_output_fallback(
+                                        d, out_text, t, a, sid, cid or (ts, t),
+                                    )
                         continue
                     if x.get("type") in ("function_call", "custom_tool_call"):
-                        p = phase(
-                            str(x.get("name"))
-                            + " "
-                            + str(x.get("arguments", x.get("input", "")))
-                        )
-                        if p != "other":
-                            s["phase"] = [p, t]
+                        cargs, pcwd = _extract_codex_cmd(x.get("arguments", x.get("input", "")), cwd)
+                        _update_vmap(cargs, vmap)
+                        cid = x.get("call_id")
+                        if cid:
+                            calls[cid] = (t, str(x.get("name", "")), cargs, dict(vmap), pcwd)
+                        if emit_usage:
+                            p = phase(str(x.get("name")) + " " + cargs)
+                            if p != "other":
+                                s["phase"] = [p, t]
                         continue
-                    # Both formats describe the same cumulative thread counters.
+                    if not emit_usage:
+                        continue
+                    # Track cumulative streams separately because compaction can
+                    # advance thread_token_usage without advancing total_token_usage.
                     if row.get("type") == "token_usage_record":
+                        kind = "tur"
                         u = x.get("thread_token_usage")
                         last = x.get("usage")
                     elif x.get("type") == "token_count":
+                        kind = "tc"
                         info = x.get("info") or {}
                         u = info.get("total_token_usage")
                         last = info.get("last_token_usage")
@@ -200,107 +781,236 @@ def logs(d, path, a, s, start):
                     cur = [u.get(k, 0) for k in names]
                     if any(type(v) is not int or v < 0 for v in cur) or cur[1] > cur[0]:
                         continue
-                    prev = s.get("prev")
-                    s["prev"] = cur
+                    prev_key = f"prev_{kind}"
+                    if kind == "tc" and prev_key not in s and "prev" in s:
+                        s[prev_key] = s.pop("prev")
+                    prev = s.get(prev_key)
+                    s[prev_key] = cur
                     if prev == cur:
                         continue
-                    if prev is None or any(x < y for x, y in zip(cur, prev)):
-                        delta = [
-                            (last or u).get(k, 0) for k in names
-                        ]
+                    if prev is None or any(xv < yv for xv, yv in zip(cur, prev)):
+                        cand = [(last or u).get(k, 0) for k in names]
+                        if any(type(v) is not int or v < 0 for v in cand) or cand[1] > cand[0]:
+                            continue
+                        delta = cand
                     else:
-                        delta = [x - y for x, y in zip(cur, prev)]
+                        delta = [xv - yv for xv, yv in zip(cur, prev)]
+                    pair = s.get("pair_turn")
+                    if pair and pair[0] != kind and pair[2] == delta and abs(t - pair[1]) <= 5:
+                        s.pop("pair_turn", None)
+                        continue
+                    s["pair_turn"] = [kind, t, delta]
                     p, pt = s.pop("phase", ["other", 0])
                     if t >= start:
                         event(
                             d,
-                            (ts, cur),
+                            (kind, ts, cur),
                             t,
                             a,
                             p if abs(t - pt) < 180 else "other",
                             *delta,
                             model=s.get("model"), state=s,
                         )
-                elif t >= start and row.get("type") == "user":
-                    for v in row.get("message", {}).get("content", []):
-                        if isinstance(v, dict) and v.get("type") == "tool_result":
-                            identify(d, v.get("content"), t, a, sid)
-                elif t >= start and row.get("type") == "assistant":
-                    x = row["message"]
-                    u = x.get("usage") or {}
-                    if not x.get("id") or x["id"] == "<synthetic>":
-                        continue
-                    p = phase(
-                        str(
-                            [
-                                v
-                                for v in x.get("content", [])
-                                if isinstance(v, dict) and v.get("type") == "tool_use"
-                            ]
+                else:
+                    if isinstance(row.get("cwd"), str):
+                        cwd = row["cwd"]
+                    if row.get("type") == "assistant":
+                        x = row["message"]
+                        for v in x.get("content", []):
+                            if isinstance(v, dict) and v.get("type") == "tool_use" and v.get("id"):
+                                if t >= start - 300:
+                                    calls[v["id"]] = (t, str(v.get("name", "")), v.get("input") or {}, cwd)
+                        if not emit_usage or t < start:
+                            continue
+                        u = x.get("usage") or {}
+                        if not x.get("id") or x["id"] == "<synthetic>":
+                            continue
+                        p = phase(
+                            str(
+                                [
+                                    v
+                                    for v in x.get("content", [])
+                                    if isinstance(v, dict) and v.get("type") == "tool_use"
+                                ]
+                            )
                         )
-                    )
-                    context(d, sid, t, x.get("model"))
-                    c = u.get("cache_read_input_tokens", 0)
-                    event(
-                        d,
-                        x["id"],
-                        t,
-                        a,
-                        p,
-                        u.get("input_tokens", 0)
-                        + c
-                        + u.get("cache_creation_input_tokens", 0),
-                        c,
-                        u.get("output_tokens", 0),
-                        model=x.get("model"), state=s,
-                    )
+                        context(d, sid, t, x.get("model"))
+                        c = u.get("cache_read_input_tokens", 0)
+                        event(
+                            d,
+                            x["id"],
+                            t,
+                            a,
+                            p,
+                            u.get("input_tokens", 0)
+                            + c
+                            + u.get("cache_creation_input_tokens", 0),
+                            c,
+                            u.get("output_tokens", 0),
+                            model=x.get("model"), state=s,
+                        )
+                    elif t >= start and row.get("type") == "user":
+                        for v in row.get("message", {}).get("content", []):
+                            if isinstance(v, dict) and v.get("type") == "tool_result":
+                                matched = identify(d, v.get("content"), t, a, sid)
+                                if not matched and encoder() is not None:
+                                    tid = v.get("tool_use_id")
+                                    call_info = calls.pop(tid, None) if tid else None
+                                    if call_info is not None:
+                                        ct, tname, inp, ccwd = call_info
+                                        out_text = _flatten_output(v.get("content"))
+                                        ev_t = ct if ct >= start else t
+                                        if not isinstance(inp, dict):
+                                            continue
+                                        if tname == "Read" and ("offset" in inp or "limit" in inp):
+                                            fp = _resolve_local_path(inp.get("file_path"), ccwd, None)
+                                            if fp:
+                                                txt, ft = read_local_text(fp)
+                                                st_tok = count_tokens(out_text)
+                                                if txt is not None and ft and st_tok is not None and st_tok < ft:
+                                                    ref = key((sid, key(txt)))
+                                                    record_auto_pair(
+                                                        d, ev_t, "focus-read", "other", a, sid,
+                                                        (tid, "Read", ref.hex()), ft, st_tok, ref=ref,
+                                                    )
+                                        elif tname == "Grep" and inp.get("path"):
+                                            fp = _resolve_local_path(inp.get("path"), ccwd, None)
+                                            if fp:
+                                                txt, ft = read_local_text(fp)
+                                                st_tok = count_tokens(out_text)
+                                                if txt is not None and ft and st_tok is not None and st_tok < ft:
+                                                    ref = key((sid, key(txt)))
+                                                    record_auto_pair(
+                                                        d, ev_t, "focus-search", "other", a, sid,
+                                                        (tid, "Grep", ref.hex()), ft, st_tok, ref=ref,
+                                                    )
+                                        elif tname == "Bash":
+                                            measure_shell(
+                                                d, str(inp.get("command", "")), out_text,
+                                                ev_t, a, sid, tid, cwd=ccwd,
+                                            )
             except (ValueError, KeyError, TypeError, AttributeError):
                 s["bad"] = s.get("bad", 0) + 1
 
 
-def ag(d, path, s, start, now):
+def ag(d, path, s, start, now, emit_usage=True):
     with closing(
         sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)
     ) as db:
-        if "idx" not in s and path.stat().st_birthtime < start:
+        if emit_usage and "idx" not in s and path.stat().st_birthtime < start:
             s["idx"] = db.execute(
                 "select coalesce(max(idx),-1) from gen_metadata"
             ).fetchone()[0]
-            return
         sid = key(("Antigravity", path.stem))
-        # A terminal may not inherit a conversation ID. Match only recent,
-        # uniquely identifiable PR Kit replies in the tail of active sessions.
-        if d.execute(
-            "select 1 from pairs p join attribution a on a.pair=p.rowid where p.t>=? and a.sid is null and (client is null or client='Antigravity') limit 1",
-            (now - 180,),
-        ).fetchone():
-            try:
-                for (b,) in db.execute(
-                    "select step_payload from steps where idx>(select max(idx)-32 from steps) and step_type=132"
-                ):
-                    try:
-                        for field in (140, 2, 3):
-                            b = dict(fields(b))[field]
-                        info = dict(fields(b))
-                        if info.get(6) == b"terminal":
-                            reply = dict(fields(dict(fields(info[10]))[3])).get(4, b"")
-                            identify(
-                                d,
-                                reply.decode(errors="ignore"),
-                                now,
-                                "Antigravity",
-                                sid,
-                            )
-                    except (
-                        KeyError,
-                        IndexError,
-                        ValueError,
-                        AttributeError,
-                        TypeError,
-                    ):
+        start_step = -1 if not emit_usage else s.get("step_idx", -1)
+        try:
+            for idx, b in db.execute(
+                "select idx, step_payload from steps where idx > ? and step_type = 132 order by idx",
+                (start_step,),
+            ):
+                try:
+                    top = dict(fields(b))
+                    f5 = dict(fields(top[5]))
+                    st_ts = now
+                    if 1 in f5:
+                        ts_msg = dict(fields(f5[1]))
+                        if isinstance(ts_msg.get(1), int):
+                            st_ts = ts_msg[1]
+                    tname = ""
+                    targs = {}
+                    if 4 in f5:
+                        fc = dict(fields(f5[4]))
+                        raw_name = fc.get(2, b"")
+                        tname = raw_name.decode(errors="ignore") if isinstance(raw_name, (bytes, bytearray)) else ""
+                        raw_args = fc.get(3, b"")
+                        if isinstance(raw_args, (bytes, bytearray)) and raw_args:
+                            try:
+                                parsed_args = json.loads(raw_args.decode(errors="ignore"))
+                                if isinstance(parsed_args, dict):
+                                    targs = parsed_args
+                            except (ValueError, TypeError):
+                                targs = {}
+                    f140_2 = {}
+                    info = {}
+                    if 140 in top:
+                        f140 = dict(fields(top[140]))
+                        if 2 in f140:
+                            f140_2 = dict(fields(f140[2]))
+                            if 3 in f140_2:
+                                info = dict(fields(f140_2[3]))
+                    if info.get(5) == b"Running" and 1 not in f140_2:
+                        if now - st_ts < 300:
+                            break
+                        s["step_idx"] = max(s.get("step_idx", -1), idx)
                         continue
-            except sqlite3.OperationalError:
-                pass  # Tool attribution is optional when the steps table is unavailable.
+                    s["step_idx"] = max(s.get("step_idx", -1), idx)
+                    if st_ts < start:
+                        continue
+                    emitted = (
+                        f140_2[1].decode(errors="ignore")
+                        if isinstance(f140_2.get(1), (bytes, bytearray))
+                        else ""
+                    )
+                    full_term = ""
+                    if info.get(6) == b"terminal" and 10 in info:
+                        t10 = dict(fields(dict(fields(info[10]))[3]))
+                        if isinstance(t10.get(4), (bytes, bytearray)):
+                            full_term = t10[4].decode(errors="ignore")
+                    matched = identify(d, full_term or emitted, st_ts, "Antigravity", sid)
+                    if not matched and encoder() is not None:
+                        if tname == "read_file":
+                            if any(k in targs for k in ("StartLine", "EndLine", "ByteOffset")):
+                                fp = targs.get("Path", "")
+                                txt, ft = read_local_text(fp)
+                                st_tok = count_tokens(emitted)
+                                if txt is not None and ft and st_tok is not None and st_tok < ft:
+                                    ref = key((sid, key(txt)))
+                                    record_auto_pair(
+                                        d, st_ts, "focus-read", "other", "Antigravity", sid,
+                                        (f"step-{idx}", "read_file", ref.hex()), ft, st_tok, ref=ref,
+                                    )
+                        elif tname == "grep_search":
+                            sp = targs.get("SearchPath", "")
+                            txt, ft = read_local_text(sp)
+                            st_tok = count_tokens(emitted)
+                            if txt is not None and ft and st_tok is not None and st_tok < ft:
+                                ref = key((sid, key(txt)))
+                                record_auto_pair(
+                                    d, st_ts, "focus-search", "other", "Antigravity", sid,
+                                    (f"step-{idx}", "grep_search", ref.hex()), ft, st_tok, ref=ref,
+                                )
+                        elif tname == "run_command":
+                            did = measure_shell(
+                                d, str(targs.get("CommandLine", "")),
+                                emitted or full_term, st_ts, "Antigravity", sid,
+                                f"step-{idx}", cwd=targs.get("Cwd"),
+                            )
+                            if (
+                                not did
+                                and emitted.startswith("The tool's output was truncated")
+                                and full_term
+                                and len(full_term) > len(emitted)
+                            ):
+                                ft = count_tokens(full_term)
+                                st_tok = count_tokens(emitted)
+                                if ft and st_tok is not None and ft > st_tok:
+                                    record_auto_pair(
+                                        d, st_ts, "focus-read", "other", "Antigravity", sid,
+                                        (f"step-{idx}", "ag-trunc"), ft, st_tok,
+                                    )
+                except (
+                    KeyError,
+                    IndexError,
+                    ValueError,
+                    AttributeError,
+                    TypeError,
+                ):
+                    s["step_idx"] = max(s.get("step_idx", -1), idx)
+                    continue
+        except sqlite3.OperationalError:
+            pass  # Tool attribution is optional when the steps table is unavailable.
+        if not emit_usage:
+            return
         for idx, b in db.execute(
             "select idx,data from gen_metadata where idx>? order by idx",
             (s.get("idx", -1),),
@@ -309,9 +1019,14 @@ def ag(d, path, s, start, now):
             try:
                 meta = dict(fields(dict(fields(b))[1]))
                 u = dict(fields(meta[4]))
-                model = f"Model {u[1]}" if isinstance(u.get(1), int) else None
-                if model:
-                    model = model.replace(" ", "-")
+                raw_m = meta.get(19)
+                model = (
+                    model_name(raw_m.decode(errors="ignore"))
+                    if isinstance(raw_m, (bytes, bytearray))
+                    else None
+                )
+                if not model and isinstance(u.get(1), int):
+                    model = f"Model-{u[1]}"
                 context(d, sid, now, model)
                 c = u.get(5, 0)
                 ident = u.get(12) or u.get(11) or u.get(7) or (path.stem, idx)
@@ -461,10 +1176,40 @@ def report(d, now, mins):
         )
 
 
+def backfill(d, now):
+    m = get(d, "settings") or {}
+    since = m.get("until", now - 86400)
+    errors = 0
+    for a, path in files():
+        try:
+            st = path.stat()
+            mt = st.st_mtime_ns
+            if a == "Antigravity":
+                try:
+                    mt = max(mt, os.stat(str(path) + "-wal").st_mtime_ns)
+                except FileNotFoundError:
+                    pass
+            if mt < (since - 3) * 10**9:
+                continue
+            k = (a, st.st_dev, st.st_ino, path.name)
+            with d:
+                if a == "Antigravity":
+                    s = get(d, k)
+                    ag(d, path, s, since, now, emit_usage=False)
+                    put(d, k, s)
+                else:
+                    logs(d, path, a, {}, since, emit_usage=False)
+        except FileNotFoundError:
+            pass
+        except (sqlite3.Error, OSError):
+            errors += 1
+    return errors
+
+
 def main():
     p = argparse.ArgumentParser()
     g = p.add_mutually_exclusive_group()
-    for a in ("tick", "all"):
+    for a in ("tick", "all", "backfill"):
         g.add_argument("--" + a, action="store_true")
     g.add_argument("--minutes", type=int, default=15)
     args = p.parse_args()
@@ -472,14 +1217,17 @@ def main():
         p.error("minutes must be positive")
     d = connect()
     now = int(time.time())
-    if args.tick:
+    if args.tick or args.backfill:
         with (B / "lock").open("a") as f:
             try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return
-            scan(d, now)
-    if not args.tick:
+            if args.backfill:
+                backfill(d, now)
+            else:
+                scan(d, now)
+    else:
         report(d, now, 0 if args.all else args.minutes)
 
 

@@ -16,6 +16,10 @@ with tempfile.TemporaryDirectory() as tmp:
     now=int(time.time())
     d.execute("insert into pairs values(?,'watch','CI',null,100,10,0,1)",(now-3605,))
     check('— 0')
+    # Active usage with zero tool comparisons reports 0.0% instead of —.
+    d.execute("insert into usage values('only-usage',?,'Codex','other',1000,400,100)",(now,))
+    check('— 0','0.0% 0 700')
+    d.execute("delete from usage where id='only-usage'")
     d.execute("insert into pairs values(?,'watch','CI',null,100,120,0,1)",(now,))
     check('-20.0% -20')
     d.execute("insert into pairs values(?,'delta','review',null,300,80,0,1)",(now,))
@@ -39,8 +43,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check('60.0% 300','— 0 0')
     for client,amount in [('Codex',300),('Claude',200),('Antigravity',180)]:
         d.execute("insert into usage values(?,?,?,'other',?,100,40)",(client,now,client,amount))
-    # One linked reduction of 220 against 800 observed tokens, including cache.
-    check('60.0% 300','21.57% 220 800')
+    # One linked reduction of 220 against 500 fresh+output tokens (800 incl. cache).
+    check('60.0% 300','30.6% 220 500')
     d.execute("insert into pairs values(?,'watch','CI',null,100,500,0,1)",(now,))
     d.execute("insert into attribution values(5,'Codex',2,null)")
-    check('-16.7% -100','-29.03% -180 800')
+    check('-16.7% -100','-56.2% -180 500')

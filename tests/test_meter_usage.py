@@ -11,15 +11,16 @@ class MeterUsageTests(unittest.TestCase):
 import json, tempfile, meter
 from pathlib import Path
 
-def record(n, response):
+def record(n, response, step=None, ts='2026-01-01T12:00:00Z'):
     total = dict(input_tokens=n, cached_input_tokens=n//2, output_tokens=n//10)
+    last = total if step is None else dict(input_tokens=step, cached_input_tokens=step//2, output_tokens=step//10)
     if response:
         kind = 'token_usage_record'
-        payload = dict(thread_token_usage=total, usage=total, response_id=str(n))
+        payload = dict(thread_token_usage=total, usage=last, response_id=str(n))
     else:
         kind = 'event_msg'
-        payload = dict(type='token_count', info=dict(total_token_usage=total))
-    return json.dumps(dict(timestamp='2026-01-01T12:00:00Z', type=kind, payload=payload)) + chr(10)
+        payload = dict(type='token_count', info=dict(total_token_usage=total, last_token_usage=last))
+    return json.dumps(dict(timestamp=ts, type=kind, payload=payload)) + chr(10)
 
 for first in [True, False]:
     with tempfile.TemporaryDirectory() as tmp:
@@ -31,9 +32,170 @@ for first in [True, False]:
         meter.logs(d, path, 'Codex', state, 0)
         assert meter.totals(d, 0) == (100, 50, 10)
         with path.open('a') as stream:
-            stream.write(record(300, True)*2 + record(300, False))
+            stream.write(record(300, True, step=200)*2 + record(300, False, step=200))
         meter.logs(d, path, 'Codex', state, 0)
         assert meter.totals(d, 0) == (300, 150, 30)
         assert d.execute('select count(*) from usage').fetchone()[0] == 2
         d.close()
+
+# Diverged cumulative streams (thread_token_usage +3.6M ahead of total_token_usage)
+# must not produce sawtooth phantom deltas.
+with tempfile.TemporaryDirectory() as tmp:
+    meter.B = Path(tmp)
+    d = meter.connect()
+    path = meter.B / 'diverged.jsonl'
+    state = {}
+    offset = 3_600_000
+    lines = [
+        record(offset + 1_000, True, step=1_000, ts='2026-01-01T12:00:00Z'),
+        record(1_000, False, step=1_000, ts='2026-01-01T12:00:01Z'),
+        record(offset + 1_500, True, step=500, ts='2026-01-01T12:00:05Z'),
+        record(1_500, False, step=500, ts='2026-01-01T12:00:05Z'),
+        record(offset + 2_100, True, step=600, ts='2026-01-01T12:00:10Z'),
+        record(2_100, False, step=600, ts='2026-01-01T12:00:10Z'),
+    ]
+    path.write_text(''.join(lines))
+    meter.logs(d, path, 'Codex', state, 0)
+    assert meter.totals(d, 0) == (2_100, 1_050, 210), meter.totals(d, 0)
+    assert d.execute('select count(*) from usage').fetchone()[0] == 3
+    d.close()
+"""], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)
+
+    def test_log_derived_bounded_savings_dedup_and_privacy(self):
+        subprocess.run([sys.executable, "-c", """
+import datetime, json, tempfile, meter
+from pathlib import Path
+
+class DummyEnc:
+    def encode_ordinary(self, text):
+        return text.split()
+
+meter.encoder = lambda: DummyEnc()
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    meter.B = root
+    d = meter.connect()
+    target = root / 'sample_source.py'
+    target.write_text(''.join(f'line_{i} alpha beta gamma delta\\n' for i in range(1, 101)))
+    t0 = 1797900000
+    def iso(ts):
+        return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).isoformat().replace('+00:00', 'Z')
+
+    # Codex log: bounded sed slice, repeat head slice (ref dedup), cat+sed (excluded),
+    # scoped rg, truncation fallback, and already-attributed wrapper output (no double-count).
+    wrapper_line = '{"start":1,"through":5,"lines":100,"text":"wrapper reply"}'
+    sid = meter.key(('Codex', '11111111-1111-1111-1111-111111111111'))
+    cur = d.execute('insert into pairs values(?,?,?,?,?,?,?,?)', (t0, 'focus-read', 'other', meter.key((sid, 'wrap')), 500, 10, 0, 1))
+    d.execute('insert into attribution values(?,?,?,?)', (cur.lastrowid, 'Codex', sid, meter.key(wrapper_line)))
+
+    codex_log = root / 'rollout-11111111-1111-1111-1111-111111111111.jsonl'
+    rows = [
+        {'timestamp': iso(t0), 'type': 'turn_context', 'payload': {'cwd': str(root), 'model': 'gpt-test'}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'c1', 'name': 'exec', 'arguments': "sed -n '1,5p' sample_source.py"}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'c1', 'output': 'ok'}},
+        {'timestamp': iso(t0 + 3), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'c2', 'name': 'exec', 'arguments': 'head -n 5 sample_source.py'}},
+        {'timestamp': iso(t0 + 4), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'c2', 'output': 'ok'}},
+        {'timestamp': iso(t0 + 5), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'c3', 'name': 'exec', 'arguments': 'cat sample_source.py; tail -n 5 sample_source.py'}},
+        {'timestamp': iso(t0 + 6), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'c3', 'output': 'full body'}},
+        {'timestamp': iso(t0 + 7), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'c4', 'name': 'exec', 'arguments': 'rg line_50 sample_source.py'}},
+        {'timestamp': iso(t0 + 8), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'c4', 'output': 'sample_source.py:50:line_50 alpha'}},
+        {'timestamp': iso(t0 + 9), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'c5', 'name': 'exec', 'arguments': 'echo big'}},
+        {'timestamp': iso(t0 + 10), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'c5', 'output': '{"original_token_count":200,"output":"Warning: truncated output one two three"}'}},
+        {'timestamp': iso(t0 + 11), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'c6', 'name': 'exec', 'arguments': "sed -n '1,5p' sample_source.py"}},
+        {'timestamp': iso(t0 + 12), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'c6', 'output': wrapper_line}},
+    ]
+    codex_log.write_text(''.join(json.dumps(r) + chr(10) for r in rows))
+    st = {}
+    meter.logs(d, codex_log, 'Codex', st, t0 - 10)
+    # Re-scan from 0 must be idempotent.
+    meter.logs(d, codex_log, 'Codex', {}, t0 - 10, emit_usage=False)
+
+    got = d.execute("select op, full, sent, paged from pairs where rowid > 1 order by rowid").fetchall()
+    # c1 sed: full=500, sent=25, paged=0
+    # c2 head: same file within 15m -> full=0, sent=25, paged=1
+    # c3 cat+tail: excluded -> no pair
+    # c4 rg: same file within 15m -> full=0, sent=2, paged=1
+    # c5 truncation: orig=200, sent=6, paged=0
+    # c6 wrapper digest already exists -> skipped
+    assert got == [
+        ('focus-read', 500, 25, 0),
+        ('focus-read', 0, 25, 1),
+        ('focus-search', 0, 2, 1),
+        ('focus-read', 200, 6, 0),
+    ], got
+
+    # Claude log: bounded Read (offset/limit) and Bash slice on a second file.
+    other = root / 'second_file.py'
+    other.write_text(''.join(f'row_{i} one two three four\\n' for i in range(1, 51)))
+    claude_log = root / 'claude-22222222-2222-2222-2222-222222222222.jsonl'
+    crows = [
+        {'timestamp': iso(t0), 'type': 'assistant', 'cwd': str(root), 'message': {'id': 'm1', 'model': 'claude-test', 'usage': {'input_tokens': 100, 'cache_read_input_tokens': 0, 'output_tokens': 20}, 'content': [{'type': 'tool_use', 'id': 'u1', 'name': 'Read', 'input': {'file_path': str(other), 'offset': 1, 'limit': 5}}]}},
+        {'timestamp': iso(t0 + 1), 'type': 'user', 'cwd': str(root), 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'u1', 'content': 'one two three'}]}},
+        {'timestamp': iso(t0 + 2), 'type': 'assistant', 'cwd': str(root), 'message': {'id': 'm2', 'model': 'claude-test', 'usage': {'input_tokens': 120, 'cache_read_input_tokens': 50, 'output_tokens': 10}, 'content': [{'type': 'tool_use', 'id': 'u2', 'name': 'Bash', 'input': {'command': 'head -n 3 second_file.py'}}]}},
+        {'timestamp': iso(t0 + 3), 'type': 'user', 'cwd': str(root), 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'u2', 'content': 'row_1 one two three four'}]}},
+    ]
+    claude_log.write_text(''.join(json.dumps(r) + chr(10) for r in crows))
+    cst = {}
+    meter.logs(d, claude_log, 'Claude', cst, t0 - 10)
+    cgot = d.execute("select op, full, sent, paged from pairs join attribution on pair=pairs.rowid where client='Claude' order by pairs.rowid").fetchall()
+    assert cgot == [('focus-read', 250, 3, 0), ('focus-read', 0, 15, 1)], cgot
+
+    # Privacy invariant: state rows must never store file paths, filenames, or commands.
+    meter.put(d, 'codex-state', st)
+    meter.put(d, 'claude-state', cst)
+
+    # Multi-file rg dedup + session_meta cwd + JSON exec_command arguments + unwrapped prkit read/page.
+    import os
+    prkit_home = root / 'prkit_state'
+    pages_dir = prkit_home / 'pages'
+    pages_dir.mkdir(parents=True)
+    h = 'a' * 64
+    (pages_dir / h).write_text(''.join(f'{i} prkit log line {i}\\n' for i in range(1, 21)))
+    file_a = root / 'multi_a.py'
+    file_b = root / 'multi_b.py'
+    third = root / 'third.py'
+    file_a.write_text(''.join(f'a_{i} w1 w2 w3\\n' for i in range(1, 41)))
+    file_b.write_text(''.join(f'b_{i} w1 w2 w3\\n' for i in range(1, 31)))
+    third.write_text(''.join(f't_{i} w1 w2\\n' for i in range(1, 21)))
+    os.environ['PRKIT_HOME'] = str(prkit_home)
+    p0_reply = json.dumps({'handle': '@' + h, 'offset': 0, 'next': 50, 'bytes': 100})
+    p1_reply = json.dumps({'handle': '@' + h, 'offset': 50, 'next': None, 'bytes': 100})
+    ext_log = root / 'rollout-33333333-3333-3333-3333-333333333333.jsonl'
+    erows = [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'm1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'rg w1 multi_a.py multi_b.py'})}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'm1', 'output': 'multi_a.py:1:a_1 w1'}},
+        {'timestamp': iso(t0 + 3), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'm2', 'name': 'exec_command', 'arguments': json.dumps({'cmd': "sed -n '1,3p' multi_b.py"})}},
+        {'timestamp': iso(t0 + 4), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'm2', 'output': 'b_1'}},
+        {'timestamp': iso(t0 + 5), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'm3', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'head -n 4 third.py\\ntail -n 2 third.py'})}},
+        {'timestamp': iso(t0 + 6), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'm3', 'output': 't'}},
+        {'timestamp': iso(t0 + 7), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'm4', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'prkit read build.log'})}},
+        {'timestamp': iso(t0 + 8), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'm4', 'output': p0_reply}},
+        {'timestamp': iso(t0 + 9), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'm5', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'prkit read @' + h + ' --offset 50'})}},
+        {'timestamp': iso(t0 + 10), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'm5', 'output': p1_reply}},
+    ]
+    ext_log.write_text(''.join(json.dumps(r) + chr(10) for r in erows))
+    est = {}
+    meter.logs(d, ext_log, 'Codex', est, t0 - 10)
+    meter.put(d, 'ext-state', est)
+    esid = meter.key(('Codex', '33333333-3333-3333-3333-333333333333'))
+    egot = d.execute('select op, full, sent, paged from pairs join attribution on pair=pairs.rowid where sid=? order by pairs.rowid', (esid,)).fetchall()
+    # m1 rg on multi_a (160) + multi_b (120) -> 2 focus-search rows, m2 sed on multi_b -> deduped (0, 12, 1),
+    # m3 head+tail on third (60) -> (60, 12, 0) then (0, 6, 1), m4 prkit read (80, 8, 0), m5 prkit page (0, 8, 0).
+    assert egot == [
+        ('focus-search', 160, 2, 0),
+        ('focus-search', 120, 0, 0),
+        ('focus-read', 0, 12, 1),
+        ('focus-read', 60, 12, 0),
+        ('focus-read', 0, 6, 1),
+        ('read', 80, 8, 0),
+        ('page', 0, 8, 0),
+    ], egot
+
+    d.commit()
+    blob = ' '.join(r[0] for r in d.execute('select data from state').fetchall())
+    for forbidden in ('sample_source.py', 'second_file.py', 'multi_a.py', 'multi_b.py', 'third.py', str(root), 'sed -n', 'head -n', 'rg line_50', 'rg w1'):
+        assert forbidden not in blob, (forbidden, blob)
+    d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)

@@ -9,11 +9,13 @@ struct SampleMetrics {
     var large = 0, drops = 0, exposure = 0, switches = 0, gaps = 0
     var cacheRate: String { input == 0 ? "—" : String(format: "%.1f%%", 100 * Double(cached) / Double(input)) }
     var saved: Int { full - sent }
+    var fresh: Int { max(0, input - cached) }
+    var active: Int { fresh + output }
     var seen: Int { input + output }
     func estimatedRate(against tokens: Int) -> String {
         let baseline = tokens + saved
         guard samples > 0, full > 0, tokens > 0, baseline > 0 else { return "—" }
-        return String(format: "%.2f%%", 100 * Double(saved) / Double(baseline))
+        return String(format: "%.1f%%", 100 * Double(saved) / Double(baseline))
     }
     var percent: String {
         guard full > 0 else { return "—" }
@@ -23,27 +25,27 @@ struct SampleMetrics {
 
 struct SampleSnapshot {
     let total = SampleMetrics(
-        input: 840_000, cached: 721_200, output: 42_200,
-        full: 174_000, sent: 20_500, samples: 12,
+        input: 1_240_000, cached: 1_054_000, output: 54_000,
+        full: 38_000, sent: 4_500, samples: 12,
         large: 2, drops: 1, exposure: 28_500, switches: 1, gaps: 0
     )
-    let estimate = "14.82%"
-    let headline = "≈14.82%"
+    let estimate = "12.2%"
+    let headline = "≈12.2%"
     let scanLabel = "Scanned 2:15:00 PM"
     let skills: [(String, SampleMetrics)] = [
-        ("Context handoffs", SampleMetrics(full: 16_000, sent: 2_000, samples: 2)),
-        ("PR Kit", SampleMetrics(full: 84_000, sent: 9_600, samples: 4)),
-        ("Scoped searches", SampleMetrics(full: 28_000, sent: 3_100, samples: 3)),
-        ("Targeted reads", SampleMetrics(full: 46_000, sent: 5_800, samples: 3)),
+        ("Context handoffs", SampleMetrics(full: 4_000, sent: 500, samples: 2)),
+        ("PR Kit", SampleMetrics(full: 18_000, sent: 2_100, samples: 4)),
+        ("Scoped searches", SampleMetrics(full: 6_000, sent: 700, samples: 3)),
+        ("Targeted reads", SampleMetrics(full: 10_000, sent: 1_200, samples: 3)),
     ]
     let groups: [(String, SampleMetrics)] = [
-        ("Antigravity · gemini-2.5-pro", SampleMetrics(input: 160_000, cached: 124_800, output: 9_200, full: 34_000, sent: 3_800, samples: 3, large: 1, drops: 1, exposure: 28_500, switches: 1)),
-        ("Claude · claude-sonnet-4-6", SampleMetrics(input: 260_000, cached: 218_400, output: 14_600, full: 56_000, sent: 7_100, samples: 5)),
-        ("Codex · gpt-5.4", SampleMetrics(input: 420_000, cached: 378_000, output: 18_400, full: 84_000, sent: 9_600, samples: 4, large: 1)),
+        ("Antigravity · gemini-2.5-pro", SampleMetrics(input: 240_000, cached: 192_000, output: 12_000, full: 8_000, sent: 900, samples: 3, large: 1, drops: 1, exposure: 28_500, switches: 1)),
+        ("Claude · claude-sonnet-4-6", SampleMetrics(input: 400_000, cached: 336_000, output: 18_000, full: 12_000, sent: 1_500, samples: 5)),
+        ("Codex · gpt-5.4", SampleMetrics(input: 600_000, cached: 526_000, output: 24_000, full: 18_000, sent: 2_100, samples: 4, large: 1)),
     ]
     let phases: [(String, SampleMetrics)] = [
-        ("CI", SampleMetrics(full: 51_600, sent: 5_400, samples: 2)),
-        ("review", SampleMetrics(full: 32_400, sent: 4_200, samples: 2)),
+        ("CI", SampleMetrics(full: 11_000, sent: 1_200, samples: 2)),
+        ("review", SampleMetrics(full: 7_000, sent: 900, samples: 2)),
     ]
 }
 
@@ -107,13 +109,13 @@ struct MenuBarStripView: View {
 
                 // Tooltip card anchored beneath the status item
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Last hour (sample data)")
+                    Text("Last 24 hours (sample data)")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color(white: 0.12))
                     Text("Tool output reduction: \(snap.total.percent)")
                         .font(.system(size: 11))
                         .foregroundStyle(Color(white: 0.28))
-                    Text("Estimated impact across tracked sessions: \(snap.estimate)")
+                    Text("Estimated token savings: \(snap.estimate)")
                         .font(.system(size: 11))
                         .foregroundStyle(Color(white: 0.28))
                 }
@@ -185,7 +187,7 @@ struct DropdownPanelView: View {
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(Color(white: 0.10))
                         if v.input + v.output > 0 {
-                            Text("\(v.seen.formatted()) seen · \(v.cacheRate) cached")
+                            Text("\(v.active.formatted()) fresh+out · \(v.cacheRate) cached")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(Color(white: 0.44))
                             if v.large + v.drops > 0 {
@@ -193,7 +195,7 @@ struct DropdownPanelView: View {
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(Color(white: 0.44))
                             }
-                            Text("Session estimate  \(v.estimatedRate(against: v.seen))")
+                            Text("Estimated savings  \(v.estimatedRate(against: v.active))")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(Color(white: 0.44))
                         } else {
@@ -244,6 +246,10 @@ struct DropdownPanelView: View {
                         // Segmented control mockup: 1h | 24h | All
                         HStack(spacing: 0) {
                             Text("1h")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Color(white: 0.36))
+                                .frame(width: 44, height: 22)
+                            Text("24h")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(Color(white: 0.10))
                                 .frame(width: 44, height: 22)
@@ -252,10 +258,6 @@ struct DropdownPanelView: View {
                                         .fill(Color.white)
                                         .shadow(color: .black.opacity(0.10), radius: 1, y: 0.5)
                                 )
-                            Text("24h")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Color(white: 0.36))
-                                .frame(width: 44, height: 22)
                             Text("All")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(Color(white: 0.36))
@@ -287,10 +289,10 @@ struct DropdownPanelView: View {
 
                     Divider()
 
-                    // All sessions estimate headline
+                    // All sessions savings headline
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text("All sessions · estimate")
+                            Text("All sessions · savings")
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(Color(white: 0.10))
                             Spacer()
@@ -299,16 +301,16 @@ struct DropdownPanelView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(Color(red: 0.05, green: 0.41, blue: 0.85))
                         }
-                        Text("\(m.seen.formatted()) tokens observed across harnesses")
+                        Text("\(m.active.formatted()) fresh + output tokens (\(m.seen.formatted()) with cache)")
                             .font(.system(size: 12))
                             .foregroundStyle(Color(white: 0.25))
-                        Text("\(m.saved.formatted()) avoided if each linked output was read once")
+                        Text("\(m.saved.formatted()) fresh tokens avoided on entry")
                             .font(.system(size: 12))
                             .foregroundStyle(Color(white: 0.25))
                     }
 
                     HStack {
-                        stat("Input", m.input)
+                        stat("Fresh input", m.fresh)
                         stat("Cached input", m.cached)
                         stat("Output", m.output)
                     }
