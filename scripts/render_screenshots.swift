@@ -38,6 +38,11 @@ struct SampleSnapshot {
         ("Scoped searches", SampleMetrics(full: 6_000, sent: 700, samples: 3)),
         ("Targeted reads", SampleMetrics(full: 10_000, sent: 1_200, samples: 3)),
     ]
+    let prKitByHarness: [(String, SampleMetrics)] = [
+        ("Antigravity", SampleMetrics(full: 3_000, sent: 300, samples: 1)),
+        ("Claude", SampleMetrics(full: 5_000, sent: 600, samples: 1)),
+        ("Codex", SampleMetrics(full: 10_000, sent: 1_200, samples: 2)),
+    ]
     let groups: [(String, SampleMetrics)] = [
         ("Antigravity · gemini-2.5-pro", SampleMetrics(input: 240_000, cached: 192_000, output: 12_000, full: 8_000, sent: 900, samples: 3, large: 1, drops: 1, exposure: 28_500, switches: 1)),
         ("Claude · claude-sonnet-4-6", SampleMetrics(input: 400_000, cached: 336_000, output: 18_000, full: 12_000, sent: 1_500, samples: 5)),
@@ -399,6 +404,117 @@ struct DropdownPanelView: View {
     }
 }
 
+struct SkillHoverView: View {
+    let snap = SampleSnapshot()
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.93, green: 0.93, blue: 0.90), Color(red: 0.87, green: 0.88, blue: 0.85)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("By skill")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(Color(white: 0.12))
+                    Spacer()
+                    Text("Saved tokens · %")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Color(white: 0.45))
+                }
+
+                ForEach(snap.skills, id: \.0) { name, v in
+                    let isHovered = name == "PR Kit"
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Color(white: 0.10))
+                            Text("\(v.full.formatted()) full → \(v.sent.formatted()) sent")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Color(white: 0.44))
+                        }
+                        Spacer(minLength: 10)
+                        Text("\(v.saved.formatted()) · \(v.percent)")
+                            .font(.system(size: 12, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(Color(white: 0.12))
+                    }
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 6)
+                    .padding(.horizontal, -6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isHovered ? Color.black.opacity(0.06) : Color.clear)
+                    )
+                }
+
+                Text("Hover over a skill name for savings by harness.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Color(white: 0.46))
+            }
+            .padding(18)
+            .frame(width: 405, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 13)
+                    .fill(Color(red: 0.985, green: 0.985, blue: 0.98))
+                    .shadow(color: .black.opacity(0.18), radius: 18, x: 0, y: 10)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 13)
+                    .stroke(Color.black.opacity(0.10), lineWidth: 0.75)
+            )
+            .overlay(alignment: .topLeading) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("PR Kit · by harness")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Color(white: 0.12))
+                        Spacer()
+                        Text("Saved tokens · %")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color(white: 0.45))
+                    }
+                    Divider()
+                    ForEach(snap.prKitByHarness, id: \.0) { client, c in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(client)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Color(white: 0.12))
+                            Text("\(c.samples) \(c.samples == 1 ? "sample" : "samples")")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Color(white: 0.46))
+                            Spacer()
+                            Text("\(c.saved.formatted()) · \(c.percent)")
+                                .font(.system(size: 11.5))
+                                .monospacedDigit()
+                                .foregroundStyle(Color(white: 0.12))
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(width: 369, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.white)
+                        .shadow(color: .black.opacity(0.18), radius: 5, x: 0, y: 2)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.black.opacity(0.16), lineWidth: 1)
+                )
+                .offset(x: 18, y: 128)
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 22)
+        }
+        .fixedSize()
+    }
+}
+
 @MainActor
 func renderPNG<V: View>(_ view: V, to path: String) throws {
     let renderer = ImageRenderer(content: view.environment(\.colorScheme, .light))
@@ -421,6 +537,7 @@ Task { @MainActor in
     do {
         try renderPNG(MenuBarStripView(), to: "\(outDir)/menubar-strip.png")
         try renderPNG(DropdownPanelView(), to: "\(outDir)/menubar-dropdown.png")
+        try renderPNG(SkillHoverView(), to: "\(outDir)/menubar-skill-hover.png")
         exit(0)
     } catch {
         fputs("Error: \(error)\n", stderr)

@@ -29,11 +29,15 @@ Click the status item to switch between **1h**, **24h**, and **All**:
   <img src="site/assets/menubar-dropdown.png" alt="Token Max macOS menu bar dropdown popover with fake sample data" width="420">
 </p>
 
+<p align="center">
+  <img src="site/assets/menubar-skill-hover.png" alt="Token Max By skill hover breakdown card by harness with fake sample data" width="420">
+</p>
+
 *Synthetic sample data shown for illustration only.*
 
 - **Tool output (`88.2%`):** Shows how much smaller compact replies were than the full output they replaced (`38,000` full → `4,500` emitted).
 - **All sessions · savings (`12.2%`):** Compares `1×` avoided tool output against `1×` fresh (uncached) input plus output (`33,500 / (240,000 + 33,500)`), so repeated cached prompt reads do not skew the percentage.
-- **By skill:** Breaks down savings for PR Kit, targeted reads, scoped searches, and context handoffs. Hover over a skill row to see per-client totals.
+- **By skill:** Breaks down savings for PR Kit, targeted reads, scoped searches, and context handoffs. Hover over any skill row to pop out a per-harness breakdown card; scrolling dismisses it immediately.
 - **Cache & context:** Flags large requests (`≥100k` input) and cache drops (`≥20k` input with zero cache reads after a hit), alongside model changes and idle gaps.
 
 Read the [menu bar math and privacy guide](https://token-max.swacktech.com/#menubar) for full details.
