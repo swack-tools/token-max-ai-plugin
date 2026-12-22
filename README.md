@@ -31,8 +31,8 @@ Click the status item to switch between **1h**, **24h**, and **All**:
 
 *Synthetic sample data shown for illustration only.*
 
-- **Tool output (`88.2%`):** Shows how much smaller compact replies were than the full output they replaced (`174,000` full → `20,500` emitted).
-- **All sessions · estimate (`14.82%`):** Compares avoided output tokens against total observed tokens, including cached input.
+- **Tool output (`88.2%`):** Shows how much smaller compact replies were than the full output they replaced (`38,000` full → `4,500` emitted).
+- **All sessions · savings (`12.2%`):** Compares `1×` avoided tool output against `1×` fresh (uncached) input plus output (`33,500 / (240,000 + 33,500)`), so repeated cached prompt reads do not skew the percentage.
 - **By skill:** Breaks down savings for PR Kit, targeted reads, scoped searches, and context handoffs. Hover over a skill row to see per-client totals.
 - **Cache & context:** Flags large requests (`≥100k` input) and cache drops (`≥20k` input with zero cache reads after a hit), alongside model changes and idle gaps.
 

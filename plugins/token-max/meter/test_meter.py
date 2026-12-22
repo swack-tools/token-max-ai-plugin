@@ -105,6 +105,24 @@ def test():
         assert d.execute(
             "select full>sent from pairs where op='refresh'"
         ).fetchone() == (1,)
+        # Out-of-sandbox bounded read + privacy invariant + idempotent re-scan.
+        sample = root / "bounded_sample.py"
+        sample.write_text("".join(f"item_{i} alpha beta gamma\n" for i in range(1, 81)))
+        codex_log = root / "bounded.jsonl"
+        codex_log.write_text(
+            line("turn_context", payload=dict(cwd=str(root), model="gpt-test"))
+            + line("response_item", payload=dict(type="function_call", call_id="b1", name="exec", arguments="sed -n '1,5p' bounded_sample.py"))
+            + line("response_item", payload=dict(type="function_call_output", call_id="b1", output="ok"))
+        )
+        bs = {}
+        before_pairs = d.execute("select count(*) from pairs").fetchone()[0]
+        m.logs(d, codex_log, "Codex", bs, 0)
+        m.logs(d, codex_log, "Codex", {}, 0, emit_usage=False)
+        after_pairs = d.execute("select count(*) from pairs").fetchone()[0]
+        assert after_pairs == before_pairs + 1, (before_pairs, after_pairs)
+        m.put(d, "bounded-state", bs)
+        state_dump = " ".join(r[0] for r in d.execute("select data from state").fetchall())
+        assert "bounded_sample.py" not in state_dump and "sed -n" not in state_dump
         print("PASS")
 
 
