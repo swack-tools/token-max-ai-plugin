@@ -738,5 +738,46 @@ with tempfile.TemporaryDirectory() as tmp:
         ('focus-read', 0, 4, 1),
         ('focus-read', 0, 4, 1),
     ], p17r2got
+
+    # 14. PR #17 Round 3 Codex findings:
+    # - Whitespace/comments before store (, load (, and eval ( work across direct calls and store_offs checkpoints.
+    # - export expands all RHS values against pre-statement variables without $VAR prefix corruption.
+    p17r3_log = root / 'rollout-20202020-2020-2020-2020-202020202020.jsonl'
+    p17r3_rows = [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'w1', 'name': 'exec', 'arguments': 'store("wdir", "subdir"); store ("wdir", "sub2")'}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'w1', 'output': 'ok'}},
+        {'timestamp': iso(t0 + 3), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'w2', 'name': 'exec', 'arguments': 'await tools.exec_command ({cmd: "head -n 3 subfile.py", workdir: load ("wdir")})'}},
+        {'timestamp': iso(t0 + 4), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'w2', 'output': 'sub2_1 x y z'}},
+        {'timestamp': iso(t0 + 5), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'w3', 'name': 'exec', 'arguments': 'store /* gap */ ("wdir", "subdir"); store ("wrun", ' + json.dumps('async cmd => tools.exec_command({cmd, workdir: "sub2"})') + '); await eval (load /* gap */ ("wrun"))("tail -n 1 subfile.py")'}},
+        {'timestamp': iso(t0 + 6), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'w3', 'output': 'sub2_30 x y z'}},
+        {'timestamp': iso(t0 + 7), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'ex1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': f'DIR={subdir}; DIR_SUB={sub2}; export DIR={sub2} FILE=$DIR/subfile.py; head -n 2 "$FILE"'})}},
+        {'timestamp': iso(t0 + 8), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'ex1', 'output': 'child_1 a b'}},
+        {'timestamp': iso(t0 + 9), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'ex2', 'name': 'exec_command', 'arguments': json.dumps({'cmd': f'DIR={subdir}; DIR_SUB={sub2}; head -n 1 "$DIR_SUB/subfile.py"'})}},
+        {'timestamp': iso(t0 + 10), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'ex2', 'output': 'sub2_1 x y z'}},
+    ]
+    p17r3_log.write_text(''.join(json.dumps(r) + chr(10) for r in p17r3_rows))
+    p17r3_state = {}
+    meter.logs(d, p17r3_log, 'Codex', p17r3_state, t0 - 10, emit_usage=False)
+    # Pad >350 KiB so store /* gap */ ("wdir", "subdir") falls before the 256 KiB trailing window.
+    with p17r3_log.open('a') as fh:
+        fh.write(chr(10).join(json.dumps({'timestamp': iso(t0 + 11), 'type': 'note', 'payload': 'x' * 500}) for _ in range(750)) + chr(10))
+    meter.logs(d, p17r3_log, 'Codex', p17r3_state, t0 - 10, emit_usage=False)
+    with p17r3_log.open('a') as fh:
+        fh.write(json.dumps({'timestamp': iso(t0 + 12), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'w4', 'name': 'exec', 'arguments': 'await tools.exec_command({cmd: "tail -n 2 subfile.py", workdir: load("wdir")})'}}) + chr(10))
+        fh.write(json.dumps({'timestamp': iso(t0 + 13), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'w4', 'output': 'child_19 a b'}}) + chr(10))
+    meter.logs(d, p17r3_log, 'Codex', p17r3_state, t0 - 10, emit_usage=False)
+    p17r3sid = meter.key(('Codex', '20202020-2020-2020-2020-202020202020'))
+    p17r3got = d.execute('select op, full, sent, paged from pairs join attribution on pair=pairs.rowid where sid=? order by pairs.rowid', (p17r3sid,)).fetchall()
+    # w2: sub2/subfile (120, 12, 0); w3: eval (load ("wrun")) -> sub2/subfile (0, 4, 1);
+    # ex1: subdir/subfile (60, 6, 0); ex2: $DIR_SUB -> sub2/subfile (0, 4, 1);
+    # w4: incremental store_offs checkpoint recovered subdir/subfile (0, 6, 1).
+    assert p17r3got == [
+        ('focus-read', 120, 12, 0),
+        ('focus-read', 0, 4, 1),
+        ('focus-read', 60, 6, 0),
+        ('focus-read', 0, 4, 1),
+        ('focus-read', 0, 6, 1),
+    ], p17r3got
     d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)

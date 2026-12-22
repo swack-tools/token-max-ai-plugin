@@ -12,6 +12,7 @@ _ENC_STATE = {"loaded": False, "enc": None}
 _RE_REPEAT = re.compile(r"(.)\1{4095}")
 _RE_HEREDOC = re.compile(r"<<-?[ \t]*['\"]?([A-Za-z_]\w*)['\"]?[^\n]*\n.*?\n[ \t]*\1(?=[ \t]*(?:\n|$))", re.S)
 _RE_SHELL_ASSIGN = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.S)
+_RE_SHELL_VAR = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 _RE_SED_CLAUSE_P = re.compile(r"^(\d+)(?:,(\d+|\$))?p$")
 _RE_SED_CLAUSE_Q = re.compile(r"^(\d+)q$")
 _RE_SHORT_NUM = re.compile(r"^-(\d+)$")
@@ -56,9 +57,10 @@ _RE_IIFE_PREAMBLE = re.compile(
     r"(?:[A-Za-z_$][\w$.]*\s*\(\s*)*(?:await\s+)?"
 )
 _RE_REMOTE_EXEC = re.compile(r"\b(?:ssh|scp|sftp|kubectl|docker|podman)\b")
-_RE_LOAD_CALL = re.compile(r"""^load\(\s*(['"])(.*?)\1\s*\)$""", re.S)
-_RE_LOAD_ANY = re.compile(r"""\bload\(\s*(['"])(.*?)\1\s*\)""")
-_RE_LOAD_REPLACE = re.compile(r"""^load\(\s*(['"])(.*?)\1\s*\)\.(replace|replaceAll)\((.*)\)$""", re.S)
+_JS_GAP = r"(?:\s|/\*.*?\*/|//[^\n]*(?:\n|$))*"
+_RE_LOAD_CALL = re.compile(rf"""^load{_JS_GAP}\(\s*(['"])(.*?)\1\s*\)$""", re.S)
+_RE_LOAD_ANY = re.compile(rf"""\bload{_JS_GAP}\(\s*(['"])(.*?)\1\s*\)""", re.S)
+_RE_LOAD_REPLACE = re.compile(rf"""^load{_JS_GAP}\(\s*(['"])(.*?)\1\s*\){_JS_GAP}\.{_JS_GAP}(replace|replaceAll){_JS_GAP}\((.*)\)$""", re.S)
 _RE_JS_SPECIAL_REPL = re.compile(r"\$[$&'`0-9]")
 _JS_NULL = "__NULL__"
 _SEARCH_VAL_FLAGS = frozenset({
@@ -685,6 +687,19 @@ def _find_js_ident_call(src, needle, start=0):
     return -1, -1, "".join(code_before)
 
 
+def _has_js_ident_call(src, needle, start=0):
+    pos = start
+    n = len(src)
+    while pos < n:
+        idx, paren_idx, _ = _find_js_ident_call(src, needle, pos)
+        if idx == -1:
+            return False
+        if paren_idx < n and src[paren_idx] == "(":
+            return True
+        pos = idx + len(needle)
+    return False
+
+
 def _split_top_level_arrow(fn_src):
     n = len(fn_src)
     i = 0
@@ -813,7 +828,7 @@ def _analyze_js_runner(fn_src, js_store, default_cwd, depth=0):
         or not isinstance(fn_src, str)
         or "=>" not in fn_src
         or _RE_REMOTE_EXEC.search(fn_src)
-        or _find_js_ident_call(fn_src, "store")[0] != -1
+        or _has_js_ident_call(fn_src, "store")
     ):
         return None
     header, body = _split_top_level_arrow(fn_src)
@@ -916,7 +931,7 @@ def _analyze_js_runner(fn_src, js_store, default_cwd, depth=0):
                 close_call, call_args = _split_js_call_args(b_trim, after)
                 if close_call != -1 and call_args:
                     rest_after = b_trim[close_call + 1:]
-                    if "tools.exec_command" in rest_after or "eval(" in rest_after:
+                    if _has_js_ident_call(rest_after, "tools.exec_command") or _has_js_ident_call(rest_after, "eval"):
                         return None
                     base = _analyze_js_runner(b_trim[1:close_fn].strip(), js_store, default_cwd, depth=depth + 1)
                     if not base or base.get("variadic"):
@@ -968,7 +983,7 @@ def _analyze_js_runner(fn_src, js_store, default_cwd, depth=0):
         close_brace = _scan_balanced_braces(body_s, obj_idx)
         if close_brace == -1:
             return None
-        if _find_js_ident_call(body_s, "tools.exec_command", close_brace + 1)[0] != -1 or "eval(" in body_s:
+        if _has_js_ident_call(body_s, "tools.exec_command", close_brace + 1) or _has_js_ident_call(body_s, "eval"):
             return None
         raw_out = {}
         props = _parse_js_object_props(
@@ -1040,7 +1055,7 @@ def _analyze_js_runner(fn_src, js_store, default_cwd, depth=0):
     if close_call == -1 or not call_args:
         return None
     rest_after = body_s[close_call + 1:]
-    if "eval(" in rest_after or "tools.exec_command" in rest_after:
+    if _has_js_ident_call(rest_after, "eval") or _has_js_ident_call(rest_after, "tools.exec_command"):
         return None
     added = _extract_runner_prefixed_expr(call_args[0], param, js_store)
     if added is None:
@@ -1089,7 +1104,7 @@ def _refresh_store_dependents(changed_key, js_store):
 
 
 def _update_js_store(js_src, js_store, default_cwd):
-    if not isinstance(js_src, str) or "store(" not in js_src:
+    if not isinstance(js_src, str) or "store" not in js_src:
         return False
     n = len(js_src)
     i = 0
@@ -1253,13 +1268,17 @@ def _collect_js_call_cwd_props(extra_args, default_cwd, js_store, has_opt_spread
 def _unwrap_shell_calls(cmd, default_cwd, js_store=None):
     if not isinstance(cmd, str) or not cmd:
         return []
+    has_exec_call = _has_js_ident_call(cmd, "tools.exec_command")
+    has_eval_call = _has_js_ident_call(cmd, "eval")
+    has_store_call = _has_js_ident_call(cmd, "store")
     if (
-        "tools.exec_command" not in cmd
-        and "eval(load(" not in cmd
-        and not cmd.lstrip().startswith(("store(", "// @exec"))
+        not has_exec_call
+        and not has_eval_call
+        and not has_store_call
+        and not cmd.lstrip().startswith("// @exec")
     ):
         return [(cmd, default_cwd)]
-    if "tools.exec_command" not in cmd and ((js_store is None and "store(" not in cmd) or "eval(" not in cmd):
+    if not has_exec_call and ((js_store is None and not has_store_call) or not has_eval_call):
         return []
     cur_store = dict(js_store) if js_store is not None else {}
     calls = []
@@ -1569,6 +1588,21 @@ def _lex_shell_commands(script, depth=0):
     return segments
 
 
+def _expand_shell_val(val, vmap, home_s, tilde=True):
+    if "$" in val:
+        def _repl(m):
+            name = m.group(1) or m.group(2)
+            if vmap and name in vmap:
+                return vmap[name]
+            if name == "HOME":
+                return home_s
+            return m.group(0)
+        val = _RE_SHELL_VAR.sub(_repl, val)
+    if tilde and (val == "~" or val.startswith("~/")):
+        val = home_s + val[1:]
+    return val
+
+
 def _update_vmap(args, vmap, default_cwd=None):
     if not isinstance(args, str) or "=" not in args:
         return
@@ -1591,12 +1625,7 @@ def _update_vmap(args, vmap, default_cwd=None):
         for k, v in assigns:
             if k in _SKIP_ASSIGN_KEYS:
                 continue
-            for vk, vv in list(vmap.items()):
-                v = v.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
-            v = v.replace("$HOME", home_s)
-            if v == "~" or v.startswith("~/"):
-                v = home_s + v[1:]
-            vmap[k] = v
+            vmap[k] = _expand_shell_val(v, vmap, home_s)
 
 
 def _resolve_local_path(raw_p, cwd, vmap, allow_dir=False):
@@ -1605,10 +1634,8 @@ def _resolve_local_path(raw_p, cwd, vmap, allow_dir=False):
     raw_p = raw_p.strip("'\"`")
     if not raw_p or (not allow_dir and raw_p.startswith("-")):
         return None
-    if vmap and "$" in raw_p:
-        for vk, vv in vmap.items():
-            raw_p = raw_p.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
-    raw_p = raw_p.replace("$HOME", str(H))
+    if "$" in raw_p:
+        raw_p = _expand_shell_val(raw_p, vmap, str(H), tilde=False)
     if any(ch in raw_p for ch in "*?{}[]$"):
         return None
     raw_p = os.path.expanduser(raw_p)
@@ -2018,22 +2045,10 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                         for k, v in assigns:
                             if k in _SKIP_ASSIGN_KEYS:
                                 continue
-                            for vk, vv in list(local_vmap.items()):
-                                v = v.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
-                            v = v.replace("$HOME", home_s)
-                            if v == "~" or v.startswith("~/"):
-                                v = home_s + v[1:]
-                            local_vmap[k] = v
+                            local_vmap[k] = _expand_shell_val(v, local_vmap, home_s)
                     prev_can_chain_and = bool(assigns)
                     continue
-                seg_vmap = dict(local_vmap)
-                for k, v in assigns:
-                    for vk, vv in list(seg_vmap.items()):
-                        v = v.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
-                    v = v.replace("$HOME", home_s)
-                    if v == "~" or v.startswith("~/"):
-                        v = home_s + v[1:]
-                    seg_vmap[k] = v
+                cmd_vmap = dict(local_vmap)
                 while rest and rest[0] in _SHELL_PREFIX_KW and len(rest) > 1 and not rest[1].startswith("-"):
                     rest = rest[1:]
                 prog_raw = rest[0]
@@ -2050,31 +2065,30 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                     and not has_redir
                 ):
                     if prog == "export":
+                        pending_exports = []
                         for a in args:
                             am = _RE_SHELL_ASSIGN.match(a)
                             if am and am.group(1) not in _SKIP_ASSIGN_KEYS:
-                                k, v = am.group(1), am.group(2)
-                                for vk, vv in list(local_vmap.items()):
-                                    v = v.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
-                                v = v.replace("$HOME", home_s)
-                                if v == "~" or v.startswith("~/"):
-                                    v = home_s + v[1:]
-                                local_vmap[k] = v
+                                pending_exports.append(
+                                    (am.group(1), _expand_shell_val(am.group(2), cmd_vmap, home_s))
+                                )
+                        for k, v in pending_exports:
+                            local_vmap[k] = v
                     prev_can_chain_and = True
                     continue
                 if prog == "cd" and p_op != "|" and n_op != "|":
                     target_dir = args[0] if args else home_s
-                    cur_cwd = _resolve_local_path(target_dir, cur_cwd, seg_vmap, allow_dir=True)
+                    cur_cwd = _resolve_local_path(target_dir, cur_cwd, cmd_vmap, allow_dir=True)
                     prev_can_chain_and = cur_cwd is not None
                     continue
                 prev_can_chain_and = False
                 if prog == "cat" and n_op != "|" and not has_redir:
                     for a in args:
                         if not a.startswith("-"):
-                            rp = _resolve_local_path(a, cur_cwd, seg_vmap)
+                            rp = _resolve_local_path(a, cur_cwd, cmd_vmap)
                             if rp:
                                 full_cats.add(rp)
-                exec_cmds.append((prog, args, p_op, n_op, has_redir, cur_cwd, seg_vmap, sub_cmd))
+                exec_cmds.append((prog, args, p_op, n_op, has_redir, cur_cwd, cmd_vmap, sub_cmd))
             if disqualified:
                 break
 
@@ -2554,7 +2568,7 @@ def logs(d, path, a, s, start, emit_usage=True):
                         cargs, pcwd = _extract_codex_cmd(raw_in, cwd)
                         pre_store = dict(js_store)
                         if cname == "exec":
-                            if "store(" in cargs:
+                            if _update_js_store(cargs, js_store, pcwd):
                                 offs = [
                                     item for item in s.get("store_offs", [])
                                     if isinstance(item, list) and len(item) == 2 and type(item[0]) is int and 0 <= item[0] < line_off
@@ -2564,7 +2578,6 @@ def logs(d, path, a, s, start, emit_usage=True):
                                     offs = offs[-127:]
                                 offs.append([line_off, cur_cwd_off])
                                 s["store_offs"] = offs
-                            _update_js_store(cargs, js_store, pcwd)
                         if pcwd == cwd and cname in _EXEC_TOOLS and cname != "exec":
                             _update_vmap(cargs, vmap, cwd)
                         cid = x.get("call_id")
