@@ -2,7 +2,7 @@
   "plugin_version": "0.6.0",
   "encoding": "o200k_base",
   "tiktoken_version": "0.14.0",
-  "source_sha256": "2ddf8058172a93402f0fb3817ed7269ee59a82ef14f5b00edcac8dce2b5e70c5",
+  "source_sha256": "460900f972088522292a44b9b65a9d57629be1281da70d2281eeae2c30658af7",
   "skill_tokens": 249,
   "cases": [
     {

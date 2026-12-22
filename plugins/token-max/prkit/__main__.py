@@ -11,10 +11,11 @@ from . import compact, github, store
 
 def version():
     plugin = Path(__file__).resolve().parents[1]
-    manifest = plugin / "plugin.json"
-    if not manifest.is_file():
-        manifest = plugin / ".claude-plugin/plugin.json"
-    return json.loads(manifest.read_text(encoding="utf-8"))["version"]
+    for relative in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json"):
+        manifest = plugin / relative
+        if manifest.is_file():
+            return json.loads(manifest.read_text(encoding="utf-8"))["version"]
+    return "unknown"
 
 
 def parser():

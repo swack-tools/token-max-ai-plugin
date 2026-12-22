@@ -35,6 +35,11 @@ def prepare():
                  "test_meter.py", "test_focus.py"):
         shutil.copyfile(SRC / name, BASE / name)
     shutil.copyfile(SRC.parent / "skills/token-focus/scripts/focus.py", BASE / "focus.py")
+    for rel in ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json"):
+        manifest = SRC.parent / rel
+        if manifest.is_file():
+            shutil.copyfile(manifest, BASE / "plugin.json")
+            break
     shutil.copytree(SRC.parent / "prkit", BASE / "prkit",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     (BASE / "MenuBar").mkdir()

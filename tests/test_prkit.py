@@ -272,6 +272,20 @@ class Local(unittest.TestCase):
         )
         self.assertEqual(json.loads(out)["owner"], "one")
 
+    def test_standalone_package_without_manifest(self):
+        import shutil
+
+        standalone = Path(self.home) / "standalone"
+        shutil.copytree(PLUGIN / "prkit", standalone / "prkit")
+        for flag in ("--help", "--version"):
+            out = subprocess.check_output(
+                [sys.executable, "-m", "prkit", flag],
+                cwd=standalone,
+                text=True,
+                env={**os.environ, "PYTHONPATH": str(standalone)},
+            )
+            self.assertIn("prkit unknown (Token Max)", out)
+
 
 class Pages(unittest.TestCase):
     def page(self, head="h"):
