@@ -2017,12 +2017,12 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
     recorded = False
     if isinstance(cmd, str) and cmd and not (isinstance(out_text, str) and _RE_NONZERO_EXIT.search(out_text)):
         unwrapped = _unwrap_shell_calls(cmd, cwd, js_store=js_store)
-        local_vmap = dict(vmap or {})
         full_cats = set()
         exec_cmds = []
         disqualified = not unwrapped
         home_s = str(H)
         for sub_cmd, sub_cwd in unwrapped:
+            local_vmap = dict(vmap or {})
             segments = _lex_shell_commands(sub_cmd)
             if not segments:
                 disqualified = True
@@ -2392,7 +2392,7 @@ def logs(d, path, a, s, start, emit_usage=True):
             if type(cwd_off) is int and 0 <= cwd_off < pos:
                 cur_cwd_off = cwd_off
                 f.seek(cwd_off)
-                cline = f.readline(65536)
+                cline = f.readline(262144)
                 if cline and cline.endswith(b"\n"):
                     try:
                         crow = json.loads(cline)
@@ -2402,14 +2402,19 @@ def logs(d, path, a, s, start, emit_usage=True):
                     except (ValueError, KeyError, TypeError, AttributeError):
                         pass  # Optional cwd hint; fall back to trailing window.
             call_window = max(0, pos - 262144)
+            window_start = 0
+            if call_window > 0:
+                f.seek(call_window)
+                f.readline()  # Advance past partial leading line to exact start of window.
+                window_start = f.tell()
             store_offs = s.get("store_offs") if a == "Codex" else None
-            if call_window > 0 and isinstance(store_offs, list) and not s.get("store_overflow"):
+            if window_start > 0 and isinstance(store_offs, list) and not s.get("store_overflow"):
                 if cwd is None:
                     f.seek(0)
                     for _ in range(16):
-                        if f.tell() >= call_window:
+                        if f.tell() >= window_start:
                             break
-                        hline = f.readline(65536)
+                        hline = f.readline(262144)
                         if not hline or not hline.endswith(b"\n"):
                             break
                         if b'"cwd"' in hline:
@@ -2426,13 +2431,13 @@ def logs(d, path, a, s, start, emit_usage=True):
                     if not (isinstance(item, list) and len(item) == 2 and type(item[0]) is int and type(item[1]) is int):
                         continue
                     soff, scwd_off = item
-                    if not (0 <= soff < call_window):
+                    if not (0 <= soff < window_start):
                         continue
                     scwd_base = cwd
                     if 0 <= scwd_off < soff:
                         if scwd_off not in cwd_cache:
                             f.seek(scwd_off)
-                            cl = f.readline(65536)
+                            cl = f.readline(262144)
                             cv = None
                             if cl and cl.endswith(b"\n"):
                                 try:
@@ -2443,11 +2448,14 @@ def logs(d, path, a, s, start, emit_usage=True):
                                 except (ValueError, KeyError, TypeError, AttributeError):
                                     cv = None
                             cwd_cache[scwd_off] = cv
-                        if cwd_cache[scwd_off] is not None:
-                            scwd_base = cwd_cache[scwd_off]
+                        if cwd_cache[scwd_off] is None:
+                            js_store.clear()
+                            continue
+                        scwd_base = cwd_cache[scwd_off]
                     f.seek(soff)
                     sline = f.readline(131072)
                     if not sline or not sline.endswith(b"\n"):
+                        js_store.clear()
                         continue
                     try:
                         srow = json.loads(sline)
@@ -2457,10 +2465,9 @@ def logs(d, path, a, s, start, emit_usage=True):
                             sargs, scwd = _extract_codex_cmd(sraw, scwd_base)
                             _update_js_store(sargs, js_store, scwd)
                     except (ValueError, KeyError, TypeError, AttributeError):
+                        js_store.clear()
                         continue
-            f.seek(call_window)
-            if call_window > 0:
-                f.readline()  # Discard partial leading line.
+            f.seek(window_start)
             while f.tell() < pos:
                 pline = f.readline()
                 if not pline or not pline.endswith(b"\n"):
