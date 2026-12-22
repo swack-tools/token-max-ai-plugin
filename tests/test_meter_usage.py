@@ -441,5 +441,42 @@ with tempfile.TemporaryDirectory() as tmp:
     meter.logs(d, patch_log, 'Codex', {}, t0 - 10, emit_usage=False)
     psid = meter.key(('Codex', 'dddddddd-dddd-dddd-dddd-dddddddddddd'))
     assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (psid,)).fetchone()[0] == 0
+
+    # 5. Quoted command arguments and comments must never infer shell reads/searches/prkit calls.
+    quote_log = root / 'rollout-eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee.jsonl'
+    quote_log.write_text(''.join(json.dumps(r) + chr(10) for r in [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'qt1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': "echo 'head -n 10 loop_sample.py'"})}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'qt1', 'output': 'head -n 10 loop_sample.py'}},
+        {'timestamp': iso(t0 + 3), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'qt2', 'name': 'exec_command', 'arguments': json.dumps({'cmd': "echo \\"sed -n '1,5p' loop_sample.py\\""})}},
+        {'timestamp': iso(t0 + 4), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'qt2', 'output': "sed -n '1,5p' loop_sample.py"}},
+        {'timestamp': iso(t0 + 5), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'qt3', 'name': 'exec_command', 'arguments': json.dumps({'cmd': "echo 'rg w1 loop_sample.py'"})}},
+        {'timestamp': iso(t0 + 6), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'qt3', 'output': 'rg w1 loop_sample.py'}},
+        {'timestamp': iso(t0 + 7), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'qt4', 'name': 'exec_command', 'arguments': json.dumps({'cmd': "echo 'prkit refresh acme/repo 42'"})}},
+        {'timestamp': iso(t0 + 8), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'qt4', 'output': '{"state":"OPEN","head":"abc"}'}},
+        {'timestamp': iso(t0 + 9), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'qt5', 'name': 'exec_command', 'arguments': json.dumps({'cmd': '# head -n 10 loop_sample.py\\necho ok'})}},
+        {'timestamp': iso(t0 + 10), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'qt5', 'output': 'ok'}},
+    ]))
+    meter.logs(d, quote_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    qesid = meter.key(('Codex', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'))
+    assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (qesid,)).fetchone()[0] == 0
+
+    # 6. cd subdir resolves relative to subdir (not parent), and rg -e finds explicit pattern file.
+    subdir = root / 'subdir'
+    subdir.mkdir()
+    (root / 'subfile.py').write_text(''.join(f'parent_{i} a b c d\\n' for i in range(1, 51)))
+    (subdir / 'subfile.py').write_text(''.join(f'child_{i} a b\\n' for i in range(1, 21)))
+    cd_log = root / 'rollout-ffffffff-ffff-ffff-ffff-ffffffffffff.jsonl'
+    cd_log.write_text(''.join(json.dumps(r) + chr(10) for r in [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'cd1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'cd subdir && head -n 3 subfile.py'})}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'cd1', 'output': 'child_1 a b'}},
+        {'timestamp': iso(t0 + 3), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'rg1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'rg -e w1 loop_sample.py'})}},
+        {'timestamp': iso(t0 + 4), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'rg1', 'output': 'l1 w1'}},
+    ]))
+    meter.logs(d, cd_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    cdsid = meter.key(('Codex', 'ffffffff-ffff-ffff-ffff-ffffffffffff'))
+    cdgot = d.execute('select op, full, sent from pairs join attribution on pair=pairs.rowid where sid=? order by pairs.rowid', (cdsid,)).fetchall()
+    assert cdgot == [('focus-read', 60, 9), ('focus-search', 500, 2)], cdgot
     d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)

@@ -10,23 +10,30 @@ H = Path.home()
 MAX_SAMPLE = 1_048_576
 _ENC_STATE = {"loaded": False, "enc": None}
 _RE_REPEAT = re.compile(r"(.)\1{4095}")
-_RE_SSH_REMOTE = re.compile(r'\bssh\b[ \t]+[^\n;|&`]*?(["\'])(?:\\.|(?!\1).)*\1')
 _RE_HEREDOC = re.compile(r"<<-?[ \t]*['\"]?([A-Za-z_]\w*)['\"]?[^\n]*\n.*?\n[ \t]*\1(?=[ \t]*(?:\n|$))", re.S)
-_RE_ASSIGN = re.compile(r'(?:^|[;\s\'"`])([A-Za-z_]\w*)=([^\s;\'"`\\]+)')
-_RE_CAT = re.compile(r'\bcat[ \t]+([^;|&\n>`]+)')
-_RE_SED_SLICE = re.compile(r"""(?<!\|)[ \t]*\bsed[ \t]+-n[ \t]+(?:\\?['"])?(\d+),(\d+|\$)p(?:\\?['"])?[ \t]+([^\s;|&"'`\\><]+)""")
-_RE_HEAD_TAIL = re.compile(r"""(?<!\|)[ \t]*\b(head|tail)[ \t]+(?:-n[ \t]*|-)?(\d+)[ \t]+([^\s;|&"'`\\><]+)""")
-_RE_RG_GREP = re.compile(r"""(?<!\|)[ \t]*\b(rg|grep)\b([^;|&\n`]+)""")
+_RE_JS_EXEC = re.compile(
+    r"""(?:tools\.exec_command\s*\(\s*\{\s*cmd\s*:|eval\s*\(\s*load\s*\([^)]*\)\s*\)\s*\()\s*(`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")""",
+    re.S,
+)
+_RE_SHELL_ASSIGN = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.S)
+_RE_SED_PRINT = re.compile(r"^(\d+),(\d+|\$)p$")
+_RE_SHORT_NUM = re.compile(r"^-(\d+)$")
 _RE_QUIET_LOG = re.compile(r"logs=(/[^\s\"'\\]+/\.codex/quiet-logs/[^\s\"'\\]+)")
 _RE_TRUNC_JSON = re.compile(r'"original_token_count"\s*:\s*(\d+)\s*,\s*"output"\s*:\s*"((?:\\.|[^"\\])*)"')
 _RE_TRUNC_WARN = re.compile(r"Warning: truncated output \(original token count: (\d+)\)")
-_RE_SHELL_LOOP = re.compile(r"(?:^|[;&|(\n])[ \t]*(?:for|while|until)[ \t]+|\bdo\b[ \t]*[;\n]|\bdone\b")
 _RE_RUNNING_SHELL = re.compile(r'Process running with session ID\b|"session_id"\s*:\s*\d+')
 _RE_NONZERO_EXIT = re.compile(r'"exit_code"\s*:\s*[1-9]\d*|Process exited with code [1-9]\d*')
 _EXEC_TOOLS = frozenset({"exec", "exec_command", "shell", "shell_command", "local_shell", "bash", "container.exec"})
 _PRKIT_OK_KEYS = frozenset({"head", "state", "version", "current", "items", "target", "actor", "changed", "ok", "timeout", "unchanged", "merged", "threads", "ci", "codex"})
-_RE_PRKIT_CMD = re.compile(r"(?:prkit(?:_cli\.py)?|-m[ \t]+prkit)[ \t]+(show|refresh|delta|watch|turn)[ \t]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)[ \t]+(\d+)")
 _SKIP_ASSIGN_KEYS = frozenset({"cmd", "max_output_tokens", "yield_time_ms", "session_id", "offset", "limit", "radius"})
+_SHELL_PREFIX_KW = frozenset({"do", "then", "else", "elif", "time", "nice", "nohup", "command"})
+_SEARCH_VAL_FLAGS = frozenset({
+    "-e", "-f", "-m", "-A", "-B", "-C", "-g", "-t", "-T", "-j", "-M", "-r",
+    "--regexp", "--file", "--glob", "--iglob", "--type", "--type-not",
+    "--max-count", "--max-depth", "--threads", "--pre", "--encoding",
+    "--max-columns", "--color", "--colors", "--replace",
+    "--context-separator", "--path-separator",
+})
 
 
 def key(s):
@@ -208,27 +215,218 @@ def _extract_codex_cmd(raw_args, default_cwd):
     return ("" if raw_args is None else str(raw_args)), default_cwd
 
 
+def _unwrap_shell_script(cmd):
+    if not isinstance(cmd, str) or not cmd:
+        return ""
+    if "tools.exec_command" not in cmd and "eval(load(" not in cmd:
+        if cmd.lstrip().startswith("store("):
+            return ""
+        return cmd
+    chunks = []
+    for m in _RE_JS_EXEC.finditer(cmd):
+        lit = m.group(1)
+        body = lit[1:-1]
+        if lit[0] == "`":
+            body = body.replace("\\`", "`").replace("\\$", "$")
+        else:
+            body = (
+                body.replace("\\n", "\n")
+                .replace("\\'", "'")
+                .replace('\\"', '"')
+                .replace("\\\\", "\\")
+            )
+        chunks.append(body)
+    return "\n".join(chunks)
+
+
+def _strip_leading_assigns_and_env(argv):
+    assigns = []
+    i = 0
+    while i < len(argv):
+        w = argv[i]
+        m = _RE_SHELL_ASSIGN.match(w)
+        if m:
+            assigns.append((m.group(1), m.group(2)))
+            i += 1
+            continue
+        break
+    while i < len(argv) and os.path.basename(argv[i]) == "env":
+        i += 1
+        while i < len(argv):
+            w = argv[i]
+            if w == "-i":
+                i += 1
+                continue
+            if w == "-u" and i + 1 < len(argv):
+                i += 2
+                continue
+            m = _RE_SHELL_ASSIGN.match(w)
+            if m:
+                assigns.append((m.group(1), m.group(2)))
+                i += 1
+                continue
+            break
+    return assigns, argv[i:]
+
+
+def _lex_shell_commands(script, depth=0):
+    if not isinstance(script, str) or not script:
+        return []
+    cleaned = _RE_HEREDOC.sub("", script)
+    tokens = []
+    i, n = 0, len(cleaned)
+    buf = []
+    in_word = False
+    while i < n:
+        ch = cleaned[i]
+        if ch == "\\":
+            in_word = True
+            if i + 1 < n and cleaned[i + 1] != "\n":
+                buf.append(cleaned[i + 1])
+            i += 2
+            continue
+        if ch == "'":
+            in_word = True
+            j = cleaned.find("'", i + 1)
+            if j == -1:
+                return None
+            buf.append(cleaned[i + 1:j])
+            i = j + 1
+            continue
+        if ch == '"':
+            in_word = True
+            i += 1
+            while i < n and cleaned[i] != '"':
+                if cleaned[i] == "\\" and i + 1 < n and cleaned[i + 1] in ('"', "\\", "$", "`", "\n"):
+                    if cleaned[i + 1] != "\n":
+                        buf.append(cleaned[i + 1])
+                    i += 2
+                else:
+                    buf.append(cleaned[i])
+                    i += 1
+            if i >= n:
+                return None
+            i += 1
+            continue
+        if ch in (" ", "\t", "\r"):
+            if in_word:
+                tokens.append(("word", "".join(buf)))
+                buf.clear()
+                in_word = False
+            i += 1
+            continue
+        if ch == "#" and not in_word:
+            nl = cleaned.find("\n", i)
+            if nl == -1:
+                break
+            i = nl
+            continue
+        if ch in ("\n", ";", "&", "|", "(", ")"):
+            if in_word:
+                tokens.append(("word", "".join(buf)))
+                buf.clear()
+                in_word = False
+            if ch in ("&", "|") and i + 1 < n and cleaned[i + 1] == ch:
+                tokens.append(("op", ch * 2))
+                i += 2
+            elif ch == "\n":
+                tokens.append(("op", ";"))
+                i += 1
+            else:
+                tokens.append(("op", ch))
+                i += 1
+            continue
+        if ch in ("<", ">"):
+            if in_word:
+                w = "".join(buf)
+                buf.clear()
+                in_word = False
+                if not w.isdigit():
+                    tokens.append(("word", w))
+            tokens.append(("redir", ch))
+            if i + 1 < n and cleaned[i + 1] in ("<", ">", "&"):
+                i += 2
+            else:
+                i += 1
+            continue
+        in_word = True
+        buf.append(ch)
+        i += 1
+    if in_word:
+        tokens.append(("word", "".join(buf)))
+
+    segments = []
+    cur = []
+    prev_op = ""
+    skip_next_word = False
+    for kind, val in tokens:
+        if kind == "redir":
+            skip_next_word = True
+            continue
+        if kind == "word":
+            if skip_next_word:
+                skip_next_word = False
+                continue
+            cur.append(val)
+            continue
+        skip_next_word = False
+        if cur:
+            segments.append((cur, prev_op, val))
+            cur = []
+        prev_op = val
+    if cur:
+        segments.append((cur, prev_op, ""))
+
+    if depth == 0:
+        expanded = []
+        for argv, p_op, n_op in segments:
+            _, rest = _strip_leading_assigns_and_env(argv)
+            if (
+                len(rest) >= 3
+                and os.path.basename(rest[0]) in ("sh", "bash", "zsh")
+                and rest[1] in ("-c", "-lc")
+            ):
+                inner = _lex_shell_commands(rest[2], depth=1)
+                if inner:
+                    for idx, (i_argv, i_p, i_n) in enumerate(inner):
+                        expanded.append((
+                            i_argv,
+                            p_op if idx == 0 else i_p,
+                            n_op if idx == len(inner) - 1 else i_n,
+                        ))
+                    continue
+            expanded.append((argv, p_op, n_op))
+        return expanded
+    return segments
+
+
 def _update_vmap(args, vmap):
     if not isinstance(args, str) or "=" not in args:
         return
+    segs = _lex_shell_commands(_unwrap_shell_script(args))
+    if not segs:
+        return
     home_s = str(H)
-    for m in _RE_ASSIGN.finditer(args):
-        k, v = m.group(1), m.group(2)
-        if k in _SKIP_ASSIGN_KEYS:
+    for argv, _, _ in segs:
+        assigns, rest = _strip_leading_assigns_and_env(argv)
+        if rest or not assigns:
             continue
-        for vk, vv in list(vmap.items()):
-            v = v.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
-        v = v.replace("$HOME", home_s)
-        if v == "~" or v.startswith("~/"):
-            v = home_s + v[1:]
-        vmap[k] = v
+        for k, v in assigns:
+            if k in _SKIP_ASSIGN_KEYS:
+                continue
+            for vk, vv in list(vmap.items()):
+                v = v.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
+            v = v.replace("$HOME", home_s)
+            if v == "~" or v.startswith("~/"):
+                v = home_s + v[1:]
+            vmap[k] = v
 
 
-def _resolve_local_path(raw_p, cwd, vmap):
+def _resolve_local_path(raw_p, cwd, vmap, allow_dir=False):
     if not isinstance(raw_p, str):
         return None
     raw_p = raw_p.strip("'\"`")
-    if not raw_p or raw_p.startswith("-"):
+    if not raw_p or (not allow_dir and raw_p.startswith("-")):
         return None
     if vmap and "$" in raw_p:
         for vk, vv in vmap.items():
@@ -243,6 +441,8 @@ def _resolve_local_path(raw_p, cwd, vmap):
         raw_p = os.path.normpath(os.path.join(cwd, raw_p))
     try:
         st = os.stat(raw_p)
+        if allow_dir:
+            return raw_p if stat.S_ISDIR(st.st_mode) else None
         if stat.S_ISREG(st.st_mode) and 0 < st.st_size <= MAX_SAMPLE:
             return raw_p
     except OSError:
@@ -328,9 +528,12 @@ def _auto_digest_exists(d, client, sid, digest_seed):
     )
 
 
-def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid=None):
+def _measure_unwrapped_prkit_argv(d, pr_args, cmd, out_text, t, client, sid, call_key, raw_sid=None):
+    if not pr_args or not out_text:
+        return False
     prkit_home = Path(os.environ.get("PRKIT_HOME", H / ".local/state/prkit"))
-    if out_text:
+    subcmd = pr_args[0]
+    if subcmd == "read":
         for line in out_text.splitlines():
             sline = line.strip()
             if len(sline) < 20 or not sline.startswith("{") or not sline.endswith("}"):
@@ -359,10 +562,11 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid
                     sent_tok = count_tokens(sline + "\n")
                     if full_tok is not None and sent_tok is not None:
                         p = phase(cmd + " " + body[:2048])
+                        seed = (call_key, "prkit-read", h)
                         if record_auto_pair(
                             d, t, "read", p, client, sid,
-                            (call_key, "prkit-read", h), full_tok, sent_tok, ref=primary_ref,
-                        ) or _auto_digest_exists(d, client, sid, (call_key, "prkit-read", h)):
+                            seed, full_tok, sent_tok, ref=primary_ref,
+                        ) or _auto_digest_exists(d, client, sid, seed):
                             return True
                 elif obj["offset"] > 0:
                     row = None
@@ -378,18 +582,23 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid
                     if row:
                         sent_tok = count_tokens(sline + "\n")
                         if sent_tok is not None:
+                            seed = (call_key, "prkit-page", h, obj["offset"])
                             if record_auto_pair(
                                 d, t, "page", row[0], client, sid,
-                                (call_key, "prkit-page", h, obj["offset"]),
-                                0, sent_tok, ref=matched_ref, dedup_ref=False,
-                            ) or _auto_digest_exists(d, client, sid, (call_key, "prkit-page", h, obj["offset"])):
+                                seed, 0, sent_tok, ref=matched_ref, dedup_ref=False,
+                            ) or _auto_digest_exists(d, client, sid, seed):
                                 return True
-    m = _RE_PRKIT_CMD.search(cmd)
-    if m and out_text:
+        return False
+    if subcmd in ("show", "refresh", "delta", "watch", "turn"):
         if "prkit:" in out_text or _RE_NONZERO_EXIT.search(out_text):
             return False
-        tail = re.split(r"[;|&\n]", cmd[m.end():], maxsplit=1)[0]
-        if re.search(r"(?:^|\s)--section(?:=|\s|$)", tail):
+        if any(a == "--section" or a.startswith("--section=") for a in pr_args[1:]):
+            return False
+        pos_args = [a for a in pr_args[1:] if not a.startswith("-")]
+        if len(pos_args) < 2 or not pos_args[1].isdigit():
+            return False
+        repo, num_s = pos_args[0].lower(), pos_args[1]
+        if not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+(?:/[a-z0-9_.-]+)?", repo):
             return False
         has_prkit_json = False
         for line in out_text.splitlines():
@@ -405,7 +614,6 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid
                 break
         if not has_prkit_json:
             return False
-        subcmd, repo, num_s = m.group(1), m.group(2).lower(), m.group(3)
         ledger = prkit_home / "ledger.db"
         if ledger.is_file():
             if repo.count("/") == 1:
@@ -438,116 +646,315 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid
     return False
 
 
+def _parse_sed_slice(args):
+    quiet = False
+    script = None
+    files = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            files.extend(args[i + 1:])
+            break
+        if a in ("--quiet", "--silent"):
+            quiet = True
+            i += 1
+            continue
+        if a in ("-i", "--in-place") or a.startswith("--in-place="):
+            return None
+        if a in ("-e", "--expression") and i + 1 < len(args):
+            if script is None:
+                script = args[i + 1]
+            i += 2
+            continue
+        if a.startswith("-e") and len(a) > 2:
+            if script is None:
+                script = a[2:]
+            i += 1
+            continue
+        if a.startswith("-") and len(a) > 1 and not a.startswith("--"):
+            flags = a[1:]
+            if "i" in flags:
+                return None
+            if "n" in flags:
+                quiet = True
+            i += 1
+            continue
+        if a.startswith("--"):
+            i += 1
+            continue
+        if script is None:
+            script = a
+        else:
+            files.append(a)
+        i += 1
+    if not quiet or not script or not files:
+        return None
+    m = _RE_SED_PRINT.match(script)
+    if not m:
+        return None
+    return int(m.group(1)), m.group(2), files
+
+
+def _parse_head_tail(args):
+    n_ln = 10
+    files = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            files.extend(args[i + 1:])
+            break
+        if a in ("-c", "--bytes") or a.startswith("--bytes=") or (a.startswith("-c") and len(a) > 2):
+            return None
+        if a in ("-n", "--lines") and i + 1 < len(args):
+            val = args[i + 1].lstrip("+")
+            if not val.isdigit():
+                return None
+            n_ln = int(val)
+            i += 2
+            continue
+        if a.startswith("--lines="):
+            val = a.split("=", 1)[1].lstrip("+")
+            if not val.isdigit():
+                return None
+            n_ln = int(val)
+            i += 1
+            continue
+        if a.startswith("-n") and len(a) > 2:
+            val = a[2:].lstrip("+")
+            if not val.isdigit():
+                return None
+            n_ln = int(val)
+            i += 1
+            continue
+        m = _RE_SHORT_NUM.match(a)
+        if m:
+            n_ln = int(m.group(1))
+            i += 1
+            continue
+        if a.startswith("-") and len(a) > 1:
+            i += 1
+            continue
+        files.append(a)
+        i += 1
+    if not files or n_ln <= 0:
+        return None
+    return n_ln, files
+
+
+def _parse_search_files(args):
+    has_explicit_pat = False
+    positional = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            positional.extend(args[i + 1:])
+            break
+        if a in _SEARCH_VAL_FLAGS and i + 1 < len(args):
+            if a in ("-e", "-f", "--regexp", "--file"):
+                has_explicit_pat = True
+            i += 2
+            continue
+        if a.startswith("--") and "=" in a:
+            flag = a.split("=", 1)[0]
+            if flag in ("--regexp", "--file"):
+                has_explicit_pat = True
+            i += 1
+            continue
+        if a.startswith("-e") and len(a) > 2:
+            has_explicit_pat = True
+            i += 1
+            continue
+        if a.startswith("-f") and len(a) > 2:
+            has_explicit_pat = True
+            i += 1
+            continue
+        if a.startswith("-") and len(a) > 1:
+            i += 1
+            continue
+        positional.append(a)
+        i += 1
+    return positional if has_explicit_pat else positional[1:]
+
+
 def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=None, raw_sid=None):
     if encoder() is None:
         return False
     if isinstance(out_text, str) and _RE_RUNNING_SHELL.search(out_text):
         return False
     recorded = False
-    if isinstance(cmd, str) and cmd:
-        if _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid=raw_sid):
-            recorded = True
-        exec_args = _RE_HEREDOC.sub("", cmd)
-        exec_args = _RE_SSH_REMOTE.sub("", exec_args)
-        is_loop = _RE_SHELL_LOOP.search(exec_args) is not None
-        is_single_cmd = not any(sep in exec_args for sep in (";", "&&", "||", "\n"))
-        out_tok_full = count_tokens(out_text) if (is_single_cmd and out_text) else None
-        full_cats = set()
-        for cm in _RE_CAT.finditer(exec_args):
-            if exec_args[cm.end():cm.end() + 20].lstrip().startswith("|"):
-                continue
-            for tok_p in cm.group(1).split():
-                rp = _resolve_local_path(tok_p, cwd, vmap)
-                if rp:
-                    full_cats.add(rp)
-        file_cache = {}
-
-        def cached_read(fp):
-            if fp not in file_cache:
-                file_cache[fp] = read_local_text(fp)
-            return file_cache[fp]
-
-        def rec_or_exists(op, seed, ft, st_tok, ref, dedup_ref=True):
-            if record_auto_pair(d, t, op, "other", client, sid, seed, ft, st_tok, ref=ref, dedup_ref=dedup_ref):
-                return True
-            return _auto_digest_exists(d, client, sid, seed)
-
-        if not is_loop:
-            for idx, sm in enumerate(_RE_SED_SLICE.finditer(exec_args)):
-                fp = _resolve_local_path(sm.group(3), cwd, vmap)
-                if not fp or fp in full_cats:
+    if isinstance(cmd, str) and cmd and not (isinstance(out_text, str) and _RE_NONZERO_EXIT.search(out_text)):
+        segments = _lex_shell_commands(_unwrap_shell_script(cmd))
+        if segments:
+            cur_cwd = cwd
+            local_vmap = dict(vmap or {})
+            is_loop = False
+            full_cats = set()
+            exec_cmds = []
+            home_s = str(H)
+            for argv, p_op, n_op in segments:
+                assigns, rest = _strip_leading_assigns_and_env(argv)
+                if not rest:
+                    for k, v in assigns:
+                        if k in _SKIP_ASSIGN_KEYS:
+                            continue
+                        for vk, vv in list(local_vmap.items()):
+                            v = v.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
+                        v = v.replace("$HOME", home_s)
+                        if v == "~" or v.startswith("~/"):
+                            v = home_s + v[1:]
+                        local_vmap[k] = v
                     continue
-                txt, ft = cached_read(fp)
-                if txt is None or not ft:
+                seg_vmap = dict(local_vmap)
+                for k, v in assigns:
+                    for vk, vv in list(seg_vmap.items()):
+                        v = v.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
+                    v = v.replace("$HOME", home_s)
+                    if v == "~" or v.startswith("~/"):
+                        v = home_s + v[1:]
+                    seg_vmap[k] = v
+                while rest and rest[0] in _SHELL_PREFIX_KW:
+                    if rest[0] == "do":
+                        is_loop = True
+                    rest = rest[1:]
+                if not rest:
                     continue
-                lines = txt.splitlines(True)
-                a_ln = max(1, int(sm.group(1)))
-                b_ln = len(lines) if sm.group(2) == "$" else min(len(lines), int(sm.group(2)))
-                if a_ln == 1 and b_ln >= len(lines):
+                prog = os.path.basename(rest[0])
+                args = rest[1:]
+                if prog in ("for", "while", "until"):
+                    is_loop = True
                     continue
-                sub_tok = count_tokens("".join(lines[a_ln - 1:b_ln]))
-                if sub_tok is None:
+                if prog in ("done", "fi", "esac", "then", "else", "elif", "case"):
                     continue
-                sent_tok = max(sub_tok, out_tok_full) if out_tok_full is not None else sub_tok
-                if sent_tok < ft:
-                    ref = key((sid, key(txt)))
-                    if rec_or_exists("focus-read", (call_key, "sed", idx), ft, sent_tok, ref):
-                        recorded = True
-
-            for idx, hm in enumerate(_RE_HEAD_TAIL.finditer(exec_args)):
-                fp = _resolve_local_path(hm.group(3), cwd, vmap)
-                if not fp or fp in full_cats:
+                if prog == "ssh":
                     continue
-                txt, ft = cached_read(fp)
-                if txt is None or not ft:
+                if prog == "cd" and p_op != "|" and n_op != "|":
+                    target_dir = args[0] if args else home_s
+                    resolved_dir = _resolve_local_path(target_dir, cur_cwd, seg_vmap, allow_dir=True)
+                    cur_cwd = resolved_dir
                     continue
-                lines = txt.splitlines(True)
-                n_ln = int(hm.group(2))
-                if n_ln >= len(lines):
+                if prog == "cat" and n_op != "|":
+                    for a in args:
+                        if not a.startswith("-"):
+                            rp = _resolve_local_path(a, cur_cwd, seg_vmap)
+                            if rp:
+                                full_cats.add(rp)
+                    exec_cmds.append((prog, args, p_op, cur_cwd, seg_vmap))
                     continue
-                sub = "".join(lines[:n_ln] if hm.group(1) == "head" else lines[-n_ln:])
-                sub_tok = count_tokens(sub)
-                if sub_tok is None:
-                    continue
-                sent_tok = max(sub_tok, out_tok_full) if out_tok_full is not None else sub_tok
-                if sent_tok < ft:
-                    ref = key((sid, key(txt)))
-                    if rec_or_exists("focus-read", (call_key, hm.group(1), idx), ft, sent_tok, ref):
-                        recorded = True
-
-        for idx, gm in enumerate(_RE_RG_GREP.finditer(exec_args)):
-            parts = [w for w in gm.group(2).split() if w and not w.startswith("-")]
-            if len(parts) < 2:
-                continue
-            cand_files = []
-            for w in parts[1:]:
-                fp = _resolve_local_path(w, cwd, vmap)
-                if fp and fp not in full_cats and fp not in cand_files:
-                    cand_files.append(fp)
-            if not cand_files:
-                continue
-            sent_tok = count_tokens(out_text)
-            if sent_tok is None:
-                continue
-            temp_bases = []
-            for fp in cand_files:
-                txt, ft = cached_read(fp)
-                if txt is not None and ft:
-                    temp_bases.append((txt, ft))
-            if temp_bases and sum(x[1] for x in temp_bases) > sent_tok:
-                seen_refs = set()
-                wrote_any = False
-                for fidx, (txt, ft) in enumerate(temp_bases):
-                    r = key((sid, key(txt)))
-                    if r in seen_refs:
+                if p_op != "|":
+                    pr_args = None
+                    if prog in ("prkit", "prkit_cli.py", "prkit-cli"):
+                        pr_args = args
+                    elif prog.startswith("python") and len(args) >= 2 and args[0] == "-m" and args[1] == "prkit":
+                        pr_args = args[2:]
+                    elif prog.startswith("python") and args and os.path.basename(args[0]) in ("prkit", "prkit_cli.py", "prkit-cli"):
+                        pr_args = args[1:]
+                    if pr_args is not None:
+                        if _measure_unwrapped_prkit_argv(d, pr_args, cmd, out_text, t, client, sid, call_key, raw_sid=raw_sid):
+                            recorded = True
+                        exec_cmds.append((prog, args, p_op, cur_cwd, seg_vmap))
                         continue
-                    seen_refs.add(r)
-                    s_part = sent_tok if not wrote_any else 0
-                    if rec_or_exists("focus-search", (call_key, "rg", idx, fidx), ft, s_part, r):
-                        wrote_any = True
-                if wrote_any:
-                    recorded = True
-                    break
+                exec_cmds.append((prog, args, p_op, cur_cwd, seg_vmap))
+
+            is_single_cmd = len(exec_cmds) == 1
+            out_tok_full = count_tokens(out_text) if (is_single_cmd and out_text) else None
+            file_cache = {}
+
+            def cached_read(fp):
+                if fp not in file_cache:
+                    file_cache[fp] = read_local_text(fp)
+                return file_cache[fp]
+
+            def rec_or_exists(op, seed, ft, st_tok, ref, dedup_ref=True):
+                if record_auto_pair(d, t, op, "other", client, sid, seed, ft, st_tok, ref=ref, dedup_ref=dedup_ref):
+                    return True
+                return _auto_digest_exists(d, client, sid, seed)
+
+            for idx, (prog, args, p_op, c_cwd, c_vmap) in enumerate(exec_cmds):
+                if p_op == "|":
+                    continue
+                if not is_loop and prog == "sed":
+                    parsed = _parse_sed_slice(args)
+                    if not parsed:
+                        continue
+                    a_raw, b_raw, file_args = parsed
+                    for fidx, raw_fp in enumerate(file_args):
+                        fp = _resolve_local_path(raw_fp, c_cwd, c_vmap)
+                        if not fp or fp in full_cats:
+                            continue
+                        txt, ft = cached_read(fp)
+                        if txt is None or not ft:
+                            continue
+                        lines = txt.splitlines(True)
+                        a_ln = max(1, a_raw)
+                        b_ln = len(lines) if b_raw == "$" else min(len(lines), int(b_raw))
+                        if a_ln == 1 and b_ln >= len(lines):
+                            continue
+                        sub_tok = count_tokens("".join(lines[a_ln - 1:b_ln]))
+                        if sub_tok is None:
+                            continue
+                        sent_tok = max(sub_tok, out_tok_full) if out_tok_full is not None else sub_tok
+                        if sent_tok < ft:
+                            ref = key((sid, key(txt)))
+                            if rec_or_exists("focus-read", (call_key, "sed", idx, fidx), ft, sent_tok, ref):
+                                recorded = True
+                elif not is_loop and prog in ("head", "tail"):
+                    parsed = _parse_head_tail(args)
+                    if not parsed:
+                        continue
+                    n_ln, file_args = parsed
+                    for fidx, raw_fp in enumerate(file_args):
+                        fp = _resolve_local_path(raw_fp, c_cwd, c_vmap)
+                        if not fp or fp in full_cats:
+                            continue
+                        txt, ft = cached_read(fp)
+                        if txt is None or not ft:
+                            continue
+                        lines = txt.splitlines(True)
+                        if n_ln >= len(lines):
+                            continue
+                        sub = "".join(lines[:n_ln] if prog == "head" else lines[-n_ln:])
+                        sub_tok = count_tokens(sub)
+                        if sub_tok is None:
+                            continue
+                        sent_tok = max(sub_tok, out_tok_full) if out_tok_full is not None else sub_tok
+                        if sent_tok < ft:
+                            ref = key((sid, key(txt)))
+                            if rec_or_exists("focus-read", (call_key, prog, idx, fidx), ft, sent_tok, ref):
+                                recorded = True
+                elif prog in ("rg", "grep"):
+                    cand_args = _parse_search_files(args)
+                    cand_files = []
+                    for w in cand_args:
+                        fp = _resolve_local_path(w, c_cwd, c_vmap)
+                        if fp and fp not in full_cats and fp not in cand_files:
+                            cand_files.append(fp)
+                    if not cand_files:
+                        continue
+                    sent_tok = count_tokens(out_text)
+                    if sent_tok is None:
+                        continue
+                    temp_bases = []
+                    for fp in cand_files:
+                        txt, ft = cached_read(fp)
+                        if txt is not None and ft:
+                            temp_bases.append((txt, ft))
+                    if temp_bases and sum(x[1] for x in temp_bases) > sent_tok:
+                        seen_refs = set()
+                        wrote_any = False
+                        for fidx, (txt, ft) in enumerate(temp_bases):
+                            r = key((sid, key(txt)))
+                            if r in seen_refs:
+                                continue
+                            seen_refs.add(r)
+                            s_part = sent_tok if not wrote_any else 0
+                            if rec_or_exists("focus-search", (call_key, "rg", idx, fidx), ft, s_part, r):
+                                wrote_any = True
+                        if wrote_any:
+                            recorded = True
+                            break
 
     if not recorded:
         recorded = _measure_output_fallback(d, out_text, t, client, sid, call_key)
