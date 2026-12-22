@@ -639,5 +639,56 @@ with tempfile.TemporaryDirectory() as tmp:
     blob2 = ' '.join(r[0] for r in d.execute('select data from state').fetchall())
     for forbidden in ('sub2', 'subfile.py', 'sub_root_only.py', 'CARGO_BUILD_JOBS', 'tools.exec_command'):
         assert forbidden not in blob2, (forbidden, blob2)
+
+    # 12. PR #17 Round 1 Codex findings:
+    # - Conditional store() mutations invalidate tracked keys.
+    # - .replace() reanalyzes full runner source including workdir.
+    # - Spread precedence {...opts, cmd, workdir} vs {workdir, cmd, ...opts}.
+    # - Multi-file sed with q stops processing subsequent files and streams line numbers continuously.
+    sed_f1 = root / 'sed_f1.py'
+    sed_f2 = root / 'sed_f2.py'
+    sed_f1.write_text(''.join(f'f1_{i} a b c d\\n' for i in range(1, 11)))
+    sed_f2.write_text(''.join(f'f2_{i} x y z w v\\n' for i in range(1, 11)))
+    p17_log = root / 'rollout-18181818-1818-1818-1818-181818181818.jsonl'
+    p17_rows = [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        # Conditional store("dir2") invalidation (if / &&).
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'r1', 'name': 'exec', 'arguments': 'store("dir2", "sub2"); if (false) store("dir2", "subdir")'}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'r1', 'output': 'ok'}},
+        {'timestamp': iso(t0 + 3), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'r2', 'name': 'exec', 'arguments': f'await tools.exec_command({{ cmd: {bt}cd ${{load("dir2")}} && head -n 3 subfile.py{bt} }})'}},
+        {'timestamp': iso(t0 + 4), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'r2', 'output': 'sub2_1 x y z'}},
+        {'timestamp': iso(t0 + 5), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'r3', 'name': 'exec', 'arguments': 'store("dir3", "sub2"); false && store("dir3", "subdir")'}},
+        {'timestamp': iso(t0 + 6), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'r3', 'output': 'ok'}},
+        {'timestamp': iso(t0 + 7), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'r4', 'name': 'exec', 'arguments': f'await tools.exec_command({{ cmd: {bt}cd ${{load("dir3")}} && head -n 3 subfile.py{bt} }})'}},
+        {'timestamp': iso(t0 + 8), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'r4', 'output': 'sub2_1 x y z'}},
+        # .replace() reanalyzes full runner source including workdir override.
+        {'timestamp': iso(t0 + 9), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'r5', 'name': 'exec', 'arguments': f'store("wrun", {json.dumps("async cmd => tools.exec_command({cmd, workdir: " + json.dumps(str(subdir)) + "})")})'}},
+        {'timestamp': iso(t0 + 10), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'r5', 'output': 'ok'}},
+        {'timestamp': iso(t0 + 11), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'r6', 'name': 'exec', 'arguments': 'store("wrun", load("wrun").replace("subdir", "sub2")); await eval(load("wrun"))("head -n 3 subfile.py")'}},
+        {'timestamp': iso(t0 + 12), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'r6', 'output': 'sub2_1 x y z'}},
+        # Object spread precedence: {...opts, cmd, workdir: "sub2"} ignores opts.workdir; {workdir: "sub2", cmd, ...opts} accepts opts.workdir.
+        {'timestamp': iso(t0 + 13), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'r7', 'name': 'exec', 'arguments': 'store("fixed", ' + json.dumps('async (cmd, opts={}) => tools.exec_command({...opts, cmd, workdir: "sub2"})') + '); await eval(load("fixed"))("head -n 2 subfile.py", {workdir: "subdir"})'}},
+        {'timestamp': iso(t0 + 14), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'r7', 'output': 'sub2_1 x y z'}},
+        {'timestamp': iso(t0 + 15), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'r8', 'name': 'exec', 'arguments': 'store("over", ' + json.dumps('async (cmd, opts={}) => tools.exec_command({workdir: "sub2", cmd, ...opts})') + '); await eval(load("over"))("head -n 2 subfile.py", {workdir: "subdir"})'}},
+        {'timestamp': iso(t0 + 16), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'r8', 'output': 'child_1 a b'}},
+        # Multi-file sed -n '1,2p;2q' stops before second file, and continuous stream '1,2p' touches only first file.
+        {'timestamp': iso(t0 + 17), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'r9', 'name': 'exec_command', 'arguments': json.dumps({'cmd': f'sed -n {q}1,2p;2q{q} sed_f1.py sed_f2.py'})}},
+        {'timestamp': iso(t0 + 18), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'r9', 'output': 'f1_1 a b c d'}},
+        {'timestamp': iso(t0 + 19), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'r10', 'name': 'exec_command', 'arguments': json.dumps({'cmd': f'sed -n {q}1,2p{q} sed_f1.py sed_f2.py'})}},
+        {'timestamp': iso(t0 + 20), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'r10', 'output': 'f1_1 a b c d'}},
+    ]
+    p17_log.write_text(''.join(json.dumps(r) + chr(10) for r in p17_rows))
+    meter.logs(d, p17_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    p17sid = meter.key(('Codex', '18181818-1818-1818-1818-181818181818'))
+    p17got = d.execute('select op, full, sent, paged from pairs join attribution on pair=pairs.rowid where sid=? order by pairs.rowid', (p17sid,)).fetchall()
+    # r2/r4=0; r6 wrun->sub2 (120, 12, 0); r7 fixed->sub2 dedup (0, 8, 1); r8 over->subdir (60, 6, 0);
+    # r9 sed_f1 only (50, 10, 0); r10 sed_f1 dedup only (0, 10, 1). Zero rows for sed_f2 (60)!
+    assert p17got == [
+        ('focus-read', 120, 12, 0),
+        ('focus-read', 0, 8, 1),
+        ('focus-read', 60, 6, 0),
+        ('focus-read', 50, 10, 0),
+        ('focus-read', 0, 10, 1),
+    ], p17got
     d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)
