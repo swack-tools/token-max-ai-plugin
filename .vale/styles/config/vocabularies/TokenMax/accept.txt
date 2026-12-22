@@ -1,0 +1,31 @@
+Aider
+Antigravity
+ChatGPT
+Claude Code
+Claude Desktop
+Codex
+Codex Desktop
+Firecrawl
+GitHub Pages
+Gloaguen
+LLMLingua
+Lindenbauer
+Liu
+OpenAI
+PR Kit
+Python
+Swack Tools
+Tealdeer
+Token Focus
+Token Max
+Tokenoscope
+gitignored
+keepalives
+noreply
+prkit
+retargeting
+ripgrep
+swackhamer
+tiktoken
+unlogged
+unmetered

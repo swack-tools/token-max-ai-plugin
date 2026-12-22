@@ -30,7 +30,7 @@
           "format": "markdown",
           "mode": "section",
           "required": true,
-          "heading_path": ["Token audit — report only"]
+          "heading_path": ["Token audit—report only"]
         },
         {
           "path": "site/index.html",
@@ -70,7 +70,7 @@
           "format": "markdown",
           "mode": "section",
           "required": true,
-          "heading_path": ["Token audit — report only"]
+          "heading_path": ["Token audit—report only"]
         }
       ],
       "evidence": "documented"
@@ -96,7 +96,7 @@
           "format": "markdown",
           "mode": "section",
           "required": true,
-          "heading_path": ["Token audit — report only"]
+          "heading_path": ["Token audit—report only"]
         },
         {
           "path": "plugins/token-max/skills/token-audit/references/collector.md",
@@ -136,7 +136,7 @@
           "format": "markdown",
           "mode": "section",
           "required": true,
-          "heading_path": ["Token audit — report only"]
+          "heading_path": ["Token audit—report only"]
         }
       ],
       "evidence": "documented"
@@ -150,7 +150,7 @@
       "input_or_trigger": "$token-focus Find references to setup in this project.",
       "platform": "codex",
       "prerequisites": [
-        "Install Token Max, Python 3.10+ and ripgrep."
+        "Install Token Max, Python 3.10+, and ripgrep."
       ],
       "expected_behavior": "Return ranked file counts and a continuation offset when more results are available.",
       "sources": [
@@ -214,9 +214,9 @@
       "input_or_trigger": "$pr-state Check owner/repo PR 42 and report blockers.",
       "platform": "codex",
       "prerequisites": [
-        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub CLI and substitute an accessible repository and PR."
+        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub command-line tool and substitute an accessible repository and PR."
       ],
-      "expected_behavior": "Show observed head, base, ownership, checks and review signals.",
+      "expected_behavior": "Show observed head, base, ownership, checks, and review signals.",
       "sources": [
         {
           "path": "README.md",
@@ -246,7 +246,7 @@
       "input_or_trigger": "$pr-watch Monitor owner/repo PR 42 for CI changes.",
       "platform": "codex",
       "prerequisites": [
-        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub CLI and substitute an accessible repository and PR."
+        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub command-line tool and substitute an accessible repository and PR."
       ],
       "expected_behavior": "Reuse one observer and report changes or blockers. Resume after timeouts.",
       "sources": [
@@ -278,7 +278,7 @@
       "input_or_trigger": "$review-delta Check Codex App feedback on owner/repo PR 42.",
       "platform": "codex",
       "prerequisites": [
-        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub CLI and substitute an accessible repository and PR."
+        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub command-line tool and substitute an accessible repository and PR."
       ],
       "expected_behavior": "Separate reviews on this head from older evidence. Do not send a request.",
       "sources": [
@@ -310,7 +310,7 @@
       "input_or_trigger": "$session-handoff Checkpoint my claimed PR 42 in owner/repo.",
       "platform": "codex",
       "prerequisites": [
-        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub CLI and substitute an accessible repository and PR."
+        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub command-line tool and substitute an accessible repository and PR."
       ],
       "expected_behavior": "Record a private note bound to the observed version without messaging anyone.",
       "sources": [
@@ -342,7 +342,7 @@
       "input_or_trigger": "$merge-coordinator Check whether my claimed PR 42 in owner/repo can take a turn for main.",
       "platform": "codex",
       "prerequisites": [
-        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub CLI and substitute an accessible repository and PR."
+        "Install Token Max with local Python 3.10+ on macOS or Linux. Authenticate the GitHub command-line tool and substitute an accessible repository and PR."
       ],
       "expected_behavior": "Inspect gates and report blockers. A local turn requires verified evidence and authorization. No remote write occurs.",
       "sources": [

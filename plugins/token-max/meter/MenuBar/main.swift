@@ -59,7 +59,7 @@ struct Snapshot {
             return Snapshot(error: "Meter unavailable (SQLite \(code))")
         }
         // Allow SQLite to recreate WAL sidecars after the last writer exits.
-        // Never create the database and disallow application writes.
+        // Never create the database and disallow app writes.
         guard sqlite3_open_v2(file,&db,SQLITE_OPEN_READWRITE,nil)==SQLITE_OK else { return failure() }
         sqlite3_busy_timeout(db,250)
         guard sqlite3_exec(db,"PRAGMA query_only=ON",nil,nil,nil)==SQLITE_OK else { return failure() }

@@ -8,10 +8,10 @@ Token Max helps your AI coding tools use fewer tokens without losing important d
 
 ## Benefits
 
-- **Find waste fast:** Run a report-only audit in chat to spot bloated instructions, repeated reads, and noisy logs. Each finding includes a copyable fix prompt.
-- **Read only what matters:** Search code with ranked file counts, inspect small line ranges, and page long build logs without dumping whole files into chat.
-- **Run parallel PR sessions:** Share one local snapshot, one watcher, and one merge turn across Claude, Codex, and Antigravity sessions.
-- **Stay private and silent:** Track token usage, cache drops, and tool-output savings offline on your machine. No API key, telemetry upload, or macOS notification banner is used.
+- **Find waste fast.** Run a report-only audit in chat to spot bloated instructions, repeated reads, and noisy logs. Each finding includes a copyable fix prompt.
+- **Read only what matters.** Search code with ranked file counts, inspect small line ranges, and page long build logs without dumping whole files into chat.
+- **Run parallel PR sessions.** Share one local snapshot, one watcher, and one merge turn across Claude, Codex, and Antigravity sessions.
+- **Stay private and silent.** Track token usage, cache drops, and tool-output savings offline on your machine. No API key, telemetry upload, or macOS notification banner is used.
 
 ![Illustrative before and after context comparison for a fake acme/orbit-api PR #42 task](site/assets/before-after-context.svg)
 
@@ -23,7 +23,7 @@ On macOS, the optional **Token Max** menu bar app tracks recent local activity a
 
 ![Token Max macOS menu bar strip with fake sample data](site/assets/menubar-strip.png)
 
-Click the status item to switch between **1h**, **24h**, and **All**:
+Click the status item to switch between **`1h`**, **`24h`**, and **`All`**:
 
 <p align="center">
   <img src="site/assets/menubar-dropdown.png" alt="Token Max macOS menu bar dropdown popover with fake sample data" width="420">
@@ -35,16 +35,16 @@ Click the status item to switch between **1h**, **24h**, and **All**:
 
 *Synthetic sample data shown for illustration only.*
 
-- **Tool output (`88.2%`):** Shows how much smaller compact replies were than the full output they replaced (`38,000` full → `4,500` emitted).
-- **All sessions · savings (`12.2%`):** Compares `1×` avoided tool output against `1×` fresh (uncached) input plus output (`33,500 / (240,000 + 33,500)`), so repeated cached prompt reads do not skew the percentage.
-- **By skill:** Breaks down savings for PR Kit, targeted reads, scoped searches, and context handoffs. Hover over any skill row to pop out a per-harness breakdown card; scrolling dismisses it immediately.
-- **Cache & context:** Flags large requests (`≥100k` input) and cache drops (`≥20k` input with zero cache reads after a hit), alongside model changes and idle gaps.
+- **Tool output (`88.2%`).** Shows how much smaller compact replies were than the full output they replaced (`38,000` full → `4,500` emitted).
+- **All sessions · savings (`12.2%`).** Compares `1×` avoided tool output against `1×` fresh (uncached) input plus output (`33,500 / (240,000 + 33,500)`), so repeated cached prompt reads do not skew the percentage.
+- **By skill.** Breaks down savings for PR Kit, targeted reads, scoped searches, and context handoffs. Hover over any skill row to pop out a per-harness breakdown card; scrolling dismisses it immediately.
+- **Cache & context.** Flags large requests (`≥100k` input) and cache drops (`≥20k` input with zero cache reads after a hit) alongside model changes and idle gaps.
 
 Read the [menu bar math and privacy guide](https://token-max.swacktech.com/#menubar) for full details.
 
 ## Install
 
-Start with chat-only install, or add the local CLIs and silent macOS menu bar app when you want them. This repository provides a custom marketplace.
+Start with chat-only install, or add the local command-line tools and silent macOS menu bar app when you want them. This repository provides a custom marketplace.
 
 ### Claude Desktop
 
@@ -72,7 +72,7 @@ Run these slash commands inside chat:
 
 > Use the desktop **Settings** UI to register the marketplace. Chat-side plugin tools might not expose marketplace setup.
 
-**Codex CLI (optional):**
+**Codex command-line tool (optional):**
 
 ```sh
 codex plugin marketplace add https://github.com/swack-tools/token-max-ai-plugin.git --ref main
@@ -88,7 +88,7 @@ python3 plugins/token-max/antigravity.py
 
 Restart Antigravity after installing. Run the same command with `--remove` before moving the checkout. Existing unrelated skills are preserved.
 
-### PR Kit CLI (`prkit`)
+### PR Kit command-line tool (`prkit`)
 
 Requires Python 3.10+ on macOS or Linux. From a stable checkout (or an extracted plugin ZIP), install `prkit`, its manual, and its Tealdeer page:
 
@@ -122,9 +122,9 @@ These examples use a fake project called `acme/orbit-api`.
 
 - **Claude:** `/token-max:token-audit Review this session and project.`
 - **Codex:** `$token-audit Review this session and project.`
-- **Antigravity:** Ask for `token-audit` by name on the current session and workspace.
+- **Antigravity:** ask for `token-audit` by name on the current session and workspace.
 
-Each actionable finding includes a copyable fix prompt. Ask *"give me one combined fix prompt"* to merge them. Audits never edit files or run commands on their own. See [fix prompt examples](https://token-max.swacktech.com/#fix-prompts).
+Each actionable finding includes a copyable fix prompt. Ask *"give one combined fix prompt"* to merge them. Audits never edit files or run commands on their own. See [fix prompt examples](https://token-max.swacktech.com/#fix-prompts).
 
 ### Scope searches and reads (`tm-focus`)
 
@@ -137,13 +137,13 @@ tm-focus status
 
 Use `tm-focus` (installed by `setup_meter.py`) for metered lookups, or run `python3 plugins/token-max/skills/token-focus/scripts/focus.py` directly without the meter. Read the [Token Focus guide](https://token-max.swacktech.com/#token-focus).
 
-- **Right-size reads:** Read `<250`-line files once in full when making several edits; on `>=250`-line files, search first and read non-overlapping slices instead of truncating `cat`.
-- **Use one blocking wait:** Wait with `prkit watch` (or one bounded loop) rather than polling logs every few seconds across chat turns.
-- **Checkpoint before big model switches:** Save a short handoff note and start fresh around `150k–200k` context tokens in multi-model workflows so model switches do not resend `350k+` uncached tokens.
+- **Right-size reads.** Read `<250`-line files once in full when making several edits; on `>=250`-line files, search first and read non-overlapping slices instead of truncating `cat`.
+- **Use one blocking wait.** Wait with `prkit watch` (or one bounded loop) rather than polling logs every few seconds across chat turns.
+- **Checkpoint before big model switches.** Save a short handoff note and start fresh around `150k–200k` context tokens in multi-model workflows so model switches do not resend `350k+` uncached tokens.
 
 ## PR Kit
 
-PR Kit bundles six skills for long build logs and multi-session GitHub PR work. GitHub access is **read-only** through your authenticated `gh` CLI.
+PR Kit bundles six skills for long build logs and multi-session GitHub PR work. GitHub access is **read-only** through your authenticated `gh` command-line tool.
 
 ![Multi-session PR coordination diagram for fake acme/orbit-api PR #42](site/assets/multi-session-pr-flow.svg)
 
@@ -173,16 +173,18 @@ See the [full PR Kit workflow and limits](https://token-max.swacktech.com/#pr-ki
 
 ## Documentation
 
-- **[Full guide](https://token-max.swacktech.com):** Install options, Token Focus, PR Kit, silent menu bar app, privacy rules, and troubleshooting.
-- **[Benchmarks & evidence](https://token-max.swacktech.com/review.html):** Synthetic collector and PR Kit benchmarks, anonymized session replay, research links, and known limits.
-- **[Menu bar & meter reference](plugins/token-max/meter/README.md):** Setup, stop, removal, and metric formulas.
-- **[Local manual](plugins/token-max/docs/prkit.1):** Available after installing `prkit` via `man prkit` and `tldr prkit`.
+- **[Full guide](https://token-max.swacktech.com).** Install options, Token Focus, PR Kit, silent menu bar app, privacy rules, and troubleshooting.
+- **[Benchmarks & evidence](https://token-max.swacktech.com/review.html).** Synthetic collector and PR Kit benchmarks, anonymized session replay, research links, and known limits.
+- **[Menu bar & meter reference](plugins/token-max/meter/README.md).** Setup, stop, removal, and metric formulas.
+- **[Local manual](plugins/token-max/docs/prkit.1).** Available after installing `prkit` via `man prkit` and `tldr prkit`.
 
 ## Maintainer checks
 
 Install `requirements-catalog.txt` and `tiktoken==0.14.0` in an isolated `.venv`, stage intended distribution files, and run from the repository root:
 
 ```sh
+vale sync
+vale .
 python3 scripts/check_catalog_info.py
 python3 scripts/benchmark.py --output site/benchmark.txt
 python3 scripts/benchmark_prkit.py --output site/benchmark-prkit.txt

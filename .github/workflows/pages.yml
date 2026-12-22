@@ -34,6 +34,34 @@ jobs:
         run: python3 scripts/check_site.py
       - name: Check browser script syntax
         run: node --check site/site.js
+      - name: Install Vale
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL -o "$tmp/vale.tar.gz" \
+            https://github.com/vale-cli/vale/releases/download/v3.32.0/vale_3.32.0_Linux_64-bit.tar.gz
+          echo "2ef171fe912ba94b3d0c41460920140484704c78d5fcb21207b7279938124252  $tmp/vale.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$tmp/vale.tar.gz" -C "$HOME/.local/bin" vale
+          chmod 0755 "$HOME/.local/bin/vale"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Lint documentation and code comments with Vale
+        run: |
+          set -euo pipefail
+          vale --no-global --plain-progress sync
+          python3 - <<'PY'
+          import json, subprocess, sys
+          proc = subprocess.run(["vale", "--no-global", "--output=JSON", "."], capture_output=True, text=True)
+          if proc.stderr:
+              sys.stderr.write(proc.stderr)
+          data = json.loads(proc.stdout) if proc.stdout.strip() else {}
+          alerts = sum(len(items) for items in data.values())
+          if proc.returncode != 0 or alerts:
+              subprocess.run(["vale", "--no-global", "--no-color", "--no-exit", "."], check=False)
+              raise SystemExit(1)
+          print("Vale passed with 0 errors and 0 warnings.")
+          PY
 
   upload:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

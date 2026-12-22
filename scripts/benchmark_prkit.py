@@ -1,4 +1,4 @@
-"""Measure the shipped compact-read CLI on synthetic CI logs in isolated state."""
+"""Measure the shipped compact-read command on synthetic CI logs in isolated state."""
 import argparse
 import hashlib
 import importlib.metadata

@@ -2384,7 +2384,7 @@ def logs(d, path, a, s, start, emit_usage=True):
             s.clear()
             pos = 0
         if pos > 0:
-            # Bounded O(1) context recovery: read at most one checkpointed cwd line
+            # Bounded O(1) context recovery: read at most one checkpointed working-directory line
             # and up to 32 checkpointed store() lines (stored only as byte offsets)
             # plus the trailing 256 KiB before pos.
             cwd_off = s.get("cwd_off")
@@ -2400,7 +2400,7 @@ def logs(d, path, a, s, start, emit_usage=True):
                         if isinstance(cval, str):
                             cwd = cval
                     except (ValueError, KeyError, TypeError, AttributeError):
-                        pass  # Optional cwd hint; fall back to trailing window.
+                        pass  # Optional working-directory hint; fall back to trailing window.
             call_window = max(0, pos - 262144)
             window_start = 0
             if call_window > 0:

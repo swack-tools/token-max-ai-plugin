@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build clean Claude and Codex plugin ZIPs for a tagged release."""
+"""Build clean Claude and Codex plugin ZIP archives for a tagged release."""
 import hashlib
 from pathlib import Path
 import sys

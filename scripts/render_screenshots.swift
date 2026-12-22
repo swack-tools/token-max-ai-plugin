@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 // Renders synthetic @2x PNG screenshots of the Token Max menu bar strip and dropdown popover.
-// Uses 100% fake sample data — never reads counts.db or captures the live screen.
+// Uses 100% fake sample data—never reads counts.db or captures the live screen.
 
 struct SampleMetrics {
     var input = 0, cached = 0, output = 0, full = 0, sent = 0, samples = 0
@@ -248,7 +248,7 @@ struct DropdownPanelView: View {
                                 .foregroundStyle(Color(white: 0.10))
                         }
                         Spacer()
-                        // Segmented control mockup: 1h | 24h | All
+                        // Segmented control mock-up: 1-hour, 24-hour, and All buttons
                         HStack(spacing: 0) {
                             Text("1h")
                                 .font(.system(size: 11.5, weight: .medium))

@@ -1,4 +1,4 @@
-"""Behavioral tests: accounting, project boundaries, privacy, and CLI contracts."""
+"""Behavioral tests: accounting, project boundaries, privacy, and command-line contracts."""
 import importlib.util
 import json
 import os
