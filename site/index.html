@@ -98,7 +98,7 @@ python3 meter/setup_meter.py start
 token-meter --minutes 60   # last hour
 token-meter --all          # all tracked history
 tm-prkit read build.log --match 'ERROR:'</code></pre>
-<p>The background collector runs once per minute while logged in and stores only counters, timestamps, labels, and hashed identifiers in <code>counts.db</code>. Prompts, filenames, commands, and tool bodies are never stored. The collector also measures bounded file reads, scoped file searches, quiet-monitor logs, capped tool outputs, and unwrapped PR Kit calls from local session logs.</p>
+<p>The background collector runs once per minute while logged in and stores only counters, timestamps, labels, and hashed identifiers in <code>counts.db</code>. Prompts, filenames, commands, helper text, and tool bodies are never stored. The collector also measures bounded file reads (including multi-range <code>sed -n</code> slices and local Codex JS <code>tools.exec_command</code> / <code>store()</code> worktree wrappers, while excluding remote <code>ssh</code>/container helpers and conditional branches), scoped file searches, quiet-monitor logs, capped tool outputs, and unwrapped PR Kit calls from local session logs.</p>
 </section>
 <section id="token-focus"><h2><span class="section-number">03</span>Token Focus (<code>tm-focus</code>)</h2>
 <p><code>token-focus</code> keeps repository exploration small. Use literal search to rank files first, then read only the lines around the match. All examples below use a fake repository.</p>
@@ -114,6 +114,12 @@ tm-focus status</code></pre>
 <tr><td><code>status</code></td><td>Prints past-hour fresh input, cache rate, large requests, and drops.</td><td>Requires the optional local meter. Runs locally with no model calls.</td></tr>
 </tbody></table></div>
 <p>When the local meter is installed, repeated reads of identical content in the same session within 15 minutes charge only the newly emitted output against the baseline. Without the meter, run <code>python3 plugins/token-max/skills/token-focus/scripts/focus.py</code> directly.</p>
+<h3>Practical habits that keep quality high</h3>
+<ul>
+<li><strong>Right-size reads:</strong> read <code>&lt;250</code>-line multi-edit files once in full instead of taking overlapping slices; on <code>&gt;=250</code>-line files, search first and read non-overlapping ranges rather than truncating whole-file <code>cat</code>.</li>
+<li><strong>Use one blocking wait:</strong> wait with <code>prkit watch</code> (or a single shell sleep loop) instead of <code>5–25s</code> polling turns that inflate context into repeated compactions.</li>
+<li><strong>Checkpoint before big model switches:</strong> save a concise handoff around <code>150k–200k</code> context tokens in multi-model workflows (Plan ↔ Execute) so model switches do not resend <code>350k+</code> uncached tokens.</li>
+</ul>
 </section>
 <section id="pr-kit"><h2><span class="section-number">04</span>PR Kit: one PR, one observer</h2>
 <p>PR Kit adds six workflow skills and the <code>prkit</code> CLI. Keep implementation, testing, and review parallel. Let one session watch CI while others read the same local snapshot.</p>
