@@ -11,10 +11,6 @@ MAX_SAMPLE = 1_048_576
 _ENC_STATE = {"loaded": False, "enc": None}
 _RE_REPEAT = re.compile(r"(.)\1{4095}")
 _RE_HEREDOC = re.compile(r"<<-?[ \t]*['\"]?([A-Za-z_]\w*)['\"]?[^\n]*\n.*?\n[ \t]*\1(?=[ \t]*(?:\n|$))", re.S)
-_RE_JS_EXEC = re.compile(
-    r"""(?:tools\.exec_command\s*\(\s*\{\s*cmd\s*:|eval\s*\(\s*load\s*\([^)]*\)\s*\)\s*\()\s*(`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")""",
-    re.S,
-)
 _RE_SHELL_ASSIGN = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.S)
 _RE_SED_PRINT = re.compile(r"^(\d+),(\d+|\$)p$")
 _RE_SHORT_NUM = re.compile(r"^-(\d+)$")
@@ -22,11 +18,20 @@ _RE_QUIET_LOG = re.compile(r"logs=(/[^\s\"'\\]+/\.codex/quiet-logs/[^\s\"'\\]+)"
 _RE_TRUNC_JSON = re.compile(r'"original_token_count"\s*:\s*(\d+)\s*,\s*"output"\s*:\s*"((?:\\.|[^"\\])*)"')
 _RE_TRUNC_WARN = re.compile(r"Warning: truncated output \(original token count: (\d+)\)")
 _RE_RUNNING_SHELL = re.compile(r'Process running with session ID\b|"session_id"\s*:\s*\d+')
-_RE_NONZERO_EXIT = re.compile(r'"exit_code"\s*:\s*[1-9]\d*|Process exited with code [1-9]\d*')
+_RE_NONZERO_EXIT = re.compile(r'"exit_code"\s*:\s*-?[1-9]\d*|Process exited with code -?[1-9]\d*|^exec_command failed:')
 _EXEC_TOOLS = frozenset({"exec", "exec_command", "shell", "shell_command", "local_shell", "bash", "container.exec"})
 _PRKIT_OK_KEYS = frozenset({"head", "state", "version", "current", "items", "target", "actor", "changed", "ok", "timeout", "unchanged", "merged", "threads", "ci", "codex"})
 _SKIP_ASSIGN_KEYS = frozenset({"cmd", "max_output_tokens", "yield_time_ms", "session_id", "offset", "limit", "radius"})
-_SHELL_PREFIX_KW = frozenset({"do", "then", "else", "elif", "time", "nice", "nohup", "command"})
+_SHELL_PREFIX_KW = frozenset({"time", "nice", "nohup", "command"})
+_SHELL_COMPOUND_KW = frozenset({
+    "if", "then", "else", "elif", "fi",
+    "for", "while", "until", "do", "done",
+    "case", "esac", "select", "function",
+    "{", "}", "!", "[[", "]]",
+})
+_RE_JS_BRANCH = re.compile(r"\b(?:if|else|for|while|do|switch)\b|\?")
+_RE_JS_IDENT = re.compile(r"^[A-Za-z_$][\w$]*$")
+_JS_NULL = "__NULL__"
 _SEARCH_VAL_FLAGS = frozenset({
     "-e", "-f", "-m", "-A", "-B", "-C", "-g", "-t", "-T", "-j", "-M", "-r",
     "--regexp", "--file", "--glob", "--iglob", "--type", "--type-not",
@@ -138,6 +143,7 @@ def record_auto_pair(
     ref=None,
     n=1,
     dedup_ref=True,
+    paged=None,
 ):
     if (
         full_tok is None
@@ -151,15 +157,18 @@ def record_auto_pair(
         return False
     if dedup_ref and ref is not None and op.startswith("focus-"):
         if has_recent_baseline(d, ref, t):
-            baseline, paged = 0, 1
+            baseline, paged_val = 0, 1
         else:
-            baseline, paged = full_tok, 0
+            baseline, paged_val = full_tok, 0
     else:
         baseline = full_tok
-        paged = 1 if (ref is not None and op.startswith("focus-") and baseline == 0) else 0
+        if paged is not None:
+            paged_val = int(bool(paged))
+        else:
+            paged_val = 1 if (ref is not None and op.startswith("focus-") and baseline == 0) else 0
     cur = d.execute(
         "insert into pairs values(?,?,?,?,?,?,?,?)",
-        (t, op, phase_name, ref, baseline, sent_tok, paged, n),
+        (t, op, phase_name, ref, baseline, sent_tok, paged_val, n),
     )
     d.execute(
         "insert into attribution values(?,?,?,?)",
@@ -215,28 +224,277 @@ def _extract_codex_cmd(raw_args, default_cwd):
     return ("" if raw_args is None else str(raw_args)), default_cwd
 
 
-def _unwrap_shell_script(cmd):
-    if not isinstance(cmd, str) or not cmd:
-        return ""
-    if "tools.exec_command" not in cmd and "eval(load(" not in cmd:
-        if cmd.lstrip().startswith("store("):
-            return ""
-        return cmd
-    chunks = []
-    for m in _RE_JS_EXEC.finditer(cmd):
-        lit = m.group(1)
-        body = lit[1:-1]
-        if lit[0] == "`":
-            body = body.replace("\\`", "`").replace("\\$", "$")
+def _skip_js_ws_and_comments(s, idx):
+    n = len(s)
+    while idx < n:
+        ch = s[idx]
+        if ch in (" ", "\t", "\r", "\n"):
+            idx += 1
+            continue
+        if ch == "/" and idx + 1 < n:
+            nxt = s[idx + 1]
+            if nxt == "/":
+                nl = s.find("\n", idx + 2)
+                idx = n if nl == -1 else nl + 1
+                continue
+            if nxt == "*":
+                end = s.find("*/", idx + 2)
+                idx = n if end == -1 else end + 2
+                continue
+        break
+    return idx
+
+
+def _scan_js_string(s, idx):
+    n = len(s)
+    quote = s[idx]
+    i = idx + 1
+    out = []
+    interpolated = False
+    while i < n:
+        ch = s[i]
+        if ch == "\\":
+            if i + 1 >= n:
+                return n, None
+            nxt = s[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            esc_map = {"n": "\n", "r": "\r", "t": "\t", "'": "'", '"': '"', "`": "`", "$": "$", "\\": "\\"}
+            out.append(esc_map.get(nxt, nxt))
+            i += 2
+            continue
+        if quote == "`" and ch == "$" and i + 1 < n and s[i + 1] == "{":
+            interpolated = True
+            i += 2
+            depth = 1
+            while i < n and depth > 0:
+                c2 = s[i]
+                if c2 in ("'", '"', "`"):
+                    i, _ = _scan_js_string(s, i)
+                    continue
+                if c2 == "/" and i + 1 < n and s[i + 1] in ("/", "*"):
+                    i = _skip_js_ws_and_comments(s, i)
+                    continue
+                if c2 == "{":
+                    depth += 1
+                elif c2 == "}":
+                    depth -= 1
+                i += 1
+            if depth != 0:
+                return n, None
+            continue
+        if ch == quote:
+            return i + 1, (None if interpolated else "".join(out))
+        out.append(ch)
+        i += 1
+    return n, None
+
+
+def _scan_balanced_braces(s, open_idx):
+    n = len(s)
+    depth = 1
+    i = open_idx + 1
+    while i < n:
+        ch = s[i]
+        if ch in ("'", '"', "`"):
+            i, _ = _scan_js_string(s, i)
+            continue
+        if ch == "/" and i + 1 < n and s[i + 1] in ("/", "*"):
+            i = _skip_js_ws_and_comments(s, i)
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _parse_js_object_props(obj_body):
+    entries = []
+    n = len(obj_body)
+    i = 0
+    start = 0
+    depth = 0
+    while i < n:
+        ch = obj_body[i]
+        if ch in ("'", '"', "`"):
+            i, _ = _scan_js_string(obj_body, i)
+            continue
+        if ch == "/" and i + 1 < n and obj_body[i + 1] in ("/", "*"):
+            i = _skip_js_ws_and_comments(obj_body, i)
+            continue
+        if ch in ("{", "[", "("):
+            depth += 1
+        elif ch in ("}", "]", ")"):
+            depth -= 1
+            if depth < 0:
+                return None
+        elif ch == "," and depth == 0:
+            entries.append(obj_body[start:i])
+            start = i + 1
+        i += 1
+    if depth != 0:
+        return None
+    entries.append(obj_body[start:])
+
+    props = {}
+    for raw_entry in entries:
+        ei = _skip_js_ws_and_comments(raw_entry, 0)
+        entry = raw_entry[ei:]
+        if not entry.strip():
+            continue
+        if entry.startswith(("...", "[")):
+            return None
+        # Find top-level ':' outside strings and comments.
+        colon = -1
+        j = 0
+        ed = 0
+        en = len(entry)
+        while j < en:
+            c2 = entry[j]
+            if c2 in ("'", '"', "`"):
+                j, _ = _scan_js_string(entry, j)
+                continue
+            if c2 == "/" and j + 1 < en and entry[j + 1] in ("/", "*"):
+                j = _skip_js_ws_and_comments(entry, j)
+                continue
+            if c2 in ("{", "[", "("):
+                ed += 1
+            elif c2 in ("}", "]", ")"):
+                ed -= 1
+            elif c2 == ":" and ed == 0:
+                colon = j
+                break
+            j += 1
+        if colon == -1:
+            ident = entry.strip()
+            if _RE_JS_IDENT.match(ident):
+                props[ident] = None
+                continue
+            return None
+        raw_key = entry[:colon]
+        ki = _skip_js_ws_and_comments(raw_key, 0)
+        key_s = raw_key[ki:].strip()
+        if not key_s:
+            return None
+        if key_s[0] in ("'", '"', "`"):
+            k_end, k_val = _scan_js_string(key_s, 0)
+            if k_val is None or _skip_js_ws_and_comments(key_s, k_end) != len(key_s):
+                return None
+            prop_key = k_val
+        elif _RE_JS_IDENT.match(key_s):
+            prop_key = key_s
         else:
-            body = (
-                body.replace("\\n", "\n")
-                .replace("\\'", "'")
-                .replace('\\"', '"')
-                .replace("\\\\", "\\")
-            )
-        chunks.append(body)
-    return "\n".join(chunks)
+            return None
+
+        raw_val = entry[colon + 1:]
+        vi = _skip_js_ws_and_comments(raw_val, 0)
+        val_s = raw_val[vi:]
+        if not val_s:
+            props[prop_key] = None
+            continue
+        if val_s[0] in ("'", '"', "`"):
+            v_end, v_val = _scan_js_string(val_s, 0)
+            if _skip_js_ws_and_comments(val_s, v_end) == len(val_s) and v_val is not None:
+                props[prop_key] = v_val
+            else:
+                props[prop_key] = None
+        else:
+            trimmed = val_s.strip()
+            while trimmed.endswith("*/"):
+                c_start = trimmed.rfind("/*")
+                if c_start == -1:
+                    break
+                trimmed = trimmed[:c_start].strip()
+            if trimmed in ("undefined", "null"):
+                props[prop_key] = _JS_NULL
+            else:
+                props[prop_key] = None
+    return props
+
+
+def _unwrap_shell_calls(cmd, default_cwd):
+    if not isinstance(cmd, str) or not cmd:
+        return []
+    if (
+        "tools.exec_command" not in cmd
+        and "eval(load(" not in cmd
+        and not cmd.lstrip().startswith(("store(", "// @exec"))
+    ):
+        return [(cmd, default_cwd)]
+    if "tools.exec_command" not in cmd:
+        return []
+    calls = []
+    code_parts = []
+    n = len(cmd)
+    i = 0
+    needle = "tools.exec_command"
+    nlen = len(needle)
+    while i < n:
+        ch = cmd[i]
+        if ch in ("'", '"', "`"):
+            i, _ = _scan_js_string(cmd, i)
+            code_parts.append(" ")
+            continue
+        if ch == "/" and i + 1 < n and cmd[i + 1] in ("/", "*"):
+            i = _skip_js_ws_and_comments(cmd, i)
+            code_parts.append(" ")
+            continue
+        if (
+            cmd.startswith(needle, i)
+            and (i == 0 or not (cmd[i - 1].isalnum() or cmd[i - 1] in ("_", "$")))
+            and (i + nlen >= n or not (cmd[i + nlen].isalnum() or cmd[i + nlen] in ("_", "$")))
+        ):
+            j = _skip_js_ws_and_comments(cmd, i + nlen)
+            if j >= n or cmd[j] != "(":
+                return []
+            j = _skip_js_ws_and_comments(cmd, j + 1)
+            if j >= n or cmd[j] != "{":
+                return []
+            close_brace = _scan_balanced_braces(cmd, j)
+            if close_brace == -1:
+                return []
+            obj_body = cmd[j + 1:close_brace]
+            props = _parse_js_object_props(obj_body)
+            end_after = _skip_js_ws_and_comments(cmd, close_brace + 1)
+            if end_after < n and cmd[end_after] == ")":
+                end_after += 1
+            i = end_after
+            if props is None:
+                continue
+            sub_cmd = props.get("cmd")
+            if not isinstance(sub_cmd, str) or not sub_cmd or sub_cmd == _JS_NULL:
+                continue
+            call_cwd = default_cwd
+            skip_call = False
+            for ck in ("workdir", "cwd"):
+                if ck in props:
+                    wv = props[ck]
+                    if wv == _JS_NULL:
+                        continue
+                    if not isinstance(wv, str) or not wv:
+                        skip_call = True
+                        break
+                    wv_exp = os.path.expanduser(wv)
+                    if os.path.isabs(wv_exp):
+                        call_cwd = os.path.normpath(wv_exp)
+                    elif default_cwd:
+                        call_cwd = os.path.normpath(os.path.join(default_cwd, wv_exp))
+                    else:
+                        skip_call = True
+                    break
+            if not skip_call:
+                calls.append((sub_cmd, call_cwd))
+            continue
+        code_parts.append(ch)
+        i += 1
+    if _RE_JS_BRANCH.search("".join(code_parts)):
+        return []
+    return calls
 
 
 def _strip_leading_assigns_and_env(argv):
@@ -301,6 +559,8 @@ def _lex_shell_commands(script, depth=0):
                     if cleaned[i + 1] != "\n":
                         buf.append(cleaned[i + 1])
                     i += 2
+                elif cleaned[i] == "`" or (cleaned[i] == "$" and i + 1 < n and cleaned[i + 1] == "("):
+                    return None
                 else:
                     buf.append(cleaned[i])
                     i += 1
@@ -308,6 +568,8 @@ def _lex_shell_commands(script, depth=0):
                 return None
             i += 1
             continue
+        if ch == "`" or ch in ("(", ")") or (ch in ("$", "<", ">") and i + 1 < n and cleaned[i + 1] == "("):
+            return None
         if ch in (" ", "\t", "\r"):
             if in_word:
                 tokens.append(("word", "".join(buf)))
@@ -321,7 +583,7 @@ def _lex_shell_commands(script, depth=0):
                 break
             i = nl
             continue
-        if ch in ("\n", ";", "&", "|", "(", ")"):
+        if ch in ("\n", ";", "&", "|"):
             if in_word:
                 tokens.append(("word", "".join(buf)))
                 buf.clear()
@@ -337,12 +599,20 @@ def _lex_shell_commands(script, depth=0):
                 i += 1
             continue
         if ch in ("<", ">"):
+            fd_word = None
             if in_word:
                 w = "".join(buf)
                 buf.clear()
                 in_word = False
-                if not w.isdigit():
+                if w.isdigit():
+                    fd_word = w
+                else:
                     tokens.append(("word", w))
+            if ch == ">" and fd_word != "2":
+                tokens.append(("stdout_redir", ">"))
+            if i + 2 < n and cleaned[i + 1] == "&" and cleaned[i + 2].isdigit():
+                i += 3
+                continue
             tokens.append(("redir", ch))
             if i + 1 < n and cleaned[i + 1] in ("<", ">", "&"):
                 i += 2
@@ -358,8 +628,12 @@ def _lex_shell_commands(script, depth=0):
     segments = []
     cur = []
     prev_op = ""
+    cur_redir = False
     skip_next_word = False
     for kind, val in tokens:
+        if kind == "stdout_redir":
+            cur_redir = True
+            continue
         if kind == "redir":
             skip_next_word = True
             continue
@@ -371,15 +645,16 @@ def _lex_shell_commands(script, depth=0):
             continue
         skip_next_word = False
         if cur:
-            segments.append((cur, prev_op, val))
+            segments.append((cur, prev_op, val, cur_redir))
             cur = []
+            cur_redir = False
         prev_op = val
     if cur:
-        segments.append((cur, prev_op, ""))
+        segments.append((cur, prev_op, "", cur_redir))
 
     if depth == 0:
         expanded = []
-        for argv, p_op, n_op in segments:
+        for argv, p_op, n_op, has_redir in segments:
             _, rest = _strip_leading_assigns_and_env(argv)
             if (
                 len(rest) >= 3
@@ -387,27 +662,38 @@ def _lex_shell_commands(script, depth=0):
                 and rest[1] in ("-c", "-lc")
             ):
                 inner = _lex_shell_commands(rest[2], depth=1)
+                if inner is None:
+                    return None
                 if inner:
-                    for idx, (i_argv, i_p, i_n) in enumerate(inner):
+                    for idx, (i_argv, i_p, i_n, i_redir) in enumerate(inner):
                         expanded.append((
                             i_argv,
                             p_op if idx == 0 else i_p,
                             n_op if idx == len(inner) - 1 else i_n,
+                            has_redir or i_redir,
                         ))
                     continue
-            expanded.append((argv, p_op, n_op))
+            expanded.append((argv, p_op, n_op, has_redir))
         return expanded
     return segments
 
 
-def _update_vmap(args, vmap):
+def _update_vmap(args, vmap, default_cwd=None):
     if not isinstance(args, str) or "=" not in args:
         return
-    segs = _lex_shell_commands(_unwrap_shell_script(args))
+    calls = _unwrap_shell_calls(args, default_cwd)
+    if len(calls) != 1 or calls[0][1] != default_cwd:
+        return
+    segs = _lex_shell_commands(calls[0][0])
     if not segs:
         return
+    for argv, p_op, n_op, has_redir in segs:
+        if has_redir or p_op in ("||", "&") or n_op in ("||", "&"):
+            return
+        if argv[0] in _SHELL_COMPOUND_KW or argv[-1] in ("}", "fi", "done", "esac", "]]"):
+            return
     home_s = str(H)
-    for argv, _, _ in segs:
+    for argv, _, _, _ in segs:
         assigns, rest = _strip_leading_assigns_and_env(argv)
         if rest or not assigns:
             continue
@@ -549,6 +835,8 @@ def _measure_unwrapped_prkit_argv(d, pr_args, cmd, out_text, t, client, sid, cal
                 and not isinstance(obj.get("offset"), bool)
                 and re.fullmatch(r"@[0-9a-f]{64}", obj["handle"])
             ):
+                if isinstance(obj.get("bytes"), int) and obj["bytes"] > MAX_SAMPLE:
+                    continue
                 h = obj["handle"][1:]
                 # Match bridge.py's raw-session-ID reference scheme so mixed
                 # tm-prkit / plain prkit pagination shares one comparison chain.
@@ -566,6 +854,7 @@ def _measure_unwrapped_prkit_argv(d, pr_args, cmd, out_text, t, client, sid, cal
                         if record_auto_pair(
                             d, t, "read", p, client, sid,
                             seed, full_tok, sent_tok, ref=primary_ref,
+                            paged=obj.get("next") is not None,
                         ) or _auto_digest_exists(d, client, sid, seed):
                             return True
                 elif obj["offset"] > 0:
@@ -693,6 +982,8 @@ def _parse_sed_slice(args):
     m = _RE_SED_PRINT.match(script)
     if not m:
         return None
+    if int(m.group(1)) < 1:
+        return None
     return int(m.group(1)), m.group(2), files
 
 
@@ -708,21 +999,21 @@ def _parse_head_tail(args):
         if a in ("-c", "--bytes") or a.startswith("--bytes=") or (a.startswith("-c") and len(a) > 2):
             return None
         if a in ("-n", "--lines") and i + 1 < len(args):
-            val = args[i + 1].lstrip("+")
+            val = args[i + 1]
             if not val.isdigit():
                 return None
             n_ln = int(val)
             i += 2
             continue
         if a.startswith("--lines="):
-            val = a.split("=", 1)[1].lstrip("+")
+            val = a.split("=", 1)[1]
             if not val.isdigit():
                 return None
             n_ln = int(val)
             i += 1
             continue
         if a.startswith("-n") and len(a) > 2:
-            val = a[2:].lstrip("+")
+            val = a[2:]
             if not val.isdigit():
                 return None
             n_ln = int(val)
@@ -786,26 +1077,42 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
         return False
     recorded = False
     if isinstance(cmd, str) and cmd and not (isinstance(out_text, str) and _RE_NONZERO_EXIT.search(out_text)):
-        segments = _lex_shell_commands(_unwrap_shell_script(cmd))
-        if segments:
-            cur_cwd = cwd
-            local_vmap = dict(vmap or {})
-            is_loop = False
-            full_cats = set()
-            exec_cmds = []
-            home_s = str(H)
-            for argv, p_op, n_op in segments:
+        unwrapped = _unwrap_shell_calls(cmd, cwd)
+        local_vmap = dict(vmap or {})
+        full_cats = set()
+        exec_cmds = []
+        disqualified = not unwrapped
+        home_s = str(H)
+        for sub_cmd, sub_cwd in unwrapped:
+            segments = _lex_shell_commands(sub_cmd)
+            if not segments:
+                disqualified = True
+                break
+            cur_cwd = sub_cwd
+            prev_can_chain_and = False
+            for argv, p_op, n_op, has_redir in segments:
+                if p_op in ("||", "&") or n_op in ("||", "&"):
+                    disqualified = True
+                    break
+                if argv[0] in _SHELL_COMPOUND_KW or argv[-1] in ("}", "fi", "done", "esac", "]]"):
+                    disqualified = True
+                    break
                 assigns, rest = _strip_leading_assigns_and_env(argv)
+                if p_op == "&&" and not prev_can_chain_and:
+                    disqualified = True
+                    break
                 if not rest:
-                    for k, v in assigns:
-                        if k in _SKIP_ASSIGN_KEYS:
-                            continue
-                        for vk, vv in list(local_vmap.items()):
-                            v = v.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
-                        v = v.replace("$HOME", home_s)
-                        if v == "~" or v.startswith("~/"):
-                            v = home_s + v[1:]
-                        local_vmap[k] = v
+                    if not has_redir:
+                        for k, v in assigns:
+                            if k in _SKIP_ASSIGN_KEYS:
+                                continue
+                            for vk, vv in list(local_vmap.items()):
+                                v = v.replace(f"${{{vk}}}", vv).replace(f"${vk}", vv)
+                            v = v.replace("$HOME", home_s)
+                            if v == "~" or v.startswith("~/"):
+                                v = home_s + v[1:]
+                            local_vmap[k] = v
+                    prev_can_chain_and = bool(assigns)
                     continue
                 seg_vmap = dict(local_vmap)
                 for k, v in assigns:
@@ -815,51 +1122,34 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                     if v == "~" or v.startswith("~/"):
                         v = home_s + v[1:]
                     seg_vmap[k] = v
-                while rest and rest[0] in _SHELL_PREFIX_KW:
-                    if rest[0] == "do":
-                        is_loop = True
+                while rest and rest[0] in _SHELL_PREFIX_KW and len(rest) > 1 and not rest[1].startswith("-"):
                     rest = rest[1:]
-                if not rest:
-                    continue
-                prog = os.path.basename(rest[0])
+                prog_raw = rest[0]
+                prog = os.path.basename(prog_raw)
                 args = rest[1:]
-                if prog in ("for", "while", "until"):
-                    is_loop = True
-                    continue
-                if prog in ("done", "fi", "esac", "then", "else", "elif", "case"):
-                    continue
-                if prog == "ssh":
-                    continue
+                if prog_raw in _SHELL_COMPOUND_KW or prog in _SHELL_COMPOUND_KW or prog == "ssh":
+                    disqualified = True
+                    break
                 if prog == "cd" and p_op != "|" and n_op != "|":
                     target_dir = args[0] if args else home_s
-                    resolved_dir = _resolve_local_path(target_dir, cur_cwd, seg_vmap, allow_dir=True)
-                    cur_cwd = resolved_dir
+                    cur_cwd = _resolve_local_path(target_dir, cur_cwd, seg_vmap, allow_dir=True)
+                    prev_can_chain_and = cur_cwd is not None
                     continue
-                if prog == "cat" and n_op != "|":
+                prev_can_chain_and = False
+                if prog == "cat" and n_op != "|" and not has_redir:
                     for a in args:
                         if not a.startswith("-"):
                             rp = _resolve_local_path(a, cur_cwd, seg_vmap)
                             if rp:
                                 full_cats.add(rp)
-                    exec_cmds.append((prog, args, p_op, cur_cwd, seg_vmap))
-                    continue
-                if p_op != "|":
-                    pr_args = None
-                    if prog in ("prkit", "prkit_cli.py", "prkit-cli"):
-                        pr_args = args
-                    elif prog.startswith("python") and len(args) >= 2 and args[0] == "-m" and args[1] == "prkit":
-                        pr_args = args[2:]
-                    elif prog.startswith("python") and args and os.path.basename(args[0]) in ("prkit", "prkit_cli.py", "prkit-cli"):
-                        pr_args = args[1:]
-                    if pr_args is not None:
-                        if _measure_unwrapped_prkit_argv(d, pr_args, cmd, out_text, t, client, sid, call_key, raw_sid=raw_sid):
-                            recorded = True
-                        exec_cmds.append((prog, args, p_op, cur_cwd, seg_vmap))
-                        continue
-                exec_cmds.append((prog, args, p_op, cur_cwd, seg_vmap))
+                exec_cmds.append((prog, args, p_op, n_op, has_redir, cur_cwd, seg_vmap, sub_cmd))
+            if disqualified:
+                break
 
+        if not disqualified and exec_cmds:
+            has_nonempty_out = bool(isinstance(out_text, str) and out_text.strip())
             is_single_cmd = len(exec_cmds) == 1
-            out_tok_full = count_tokens(out_text) if (is_single_cmd and out_text) else None
+            out_tok_full = count_tokens(out_text) if (is_single_cmd and has_nonempty_out) else None
             file_cache = {}
 
             def cached_read(fp):
@@ -872,14 +1162,28 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                     return True
                 return _auto_digest_exists(d, client, sid, seed)
 
-            for idx, (prog, args, p_op, c_cwd, c_vmap) in enumerate(exec_cmds):
-                if p_op == "|":
+            for idx, (prog, args, p_op, n_op, has_redir, c_cwd, c_vmap, sub_cmd) in enumerate(exec_cmds):
+                if p_op == "|" or has_redir:
                     continue
-                if not is_loop and prog == "sed":
+                pr_args = None
+                if prog in ("prkit", "prkit_cli.py", "prkit-cli"):
+                    pr_args = args
+                elif prog.startswith("python") and len(args) >= 2 and args[0] == "-m" and args[1] == "prkit":
+                    pr_args = args[2:]
+                elif prog.startswith("python") and args and os.path.basename(args[0]) in ("prkit", "prkit_cli.py", "prkit-cli"):
+                    pr_args = args[1:]
+                if pr_args is not None:
+                    if _measure_unwrapped_prkit_argv(d, pr_args, sub_cmd, out_text, t, client, sid, call_key, raw_sid=raw_sid):
+                        recorded = True
+                    continue
+                if not has_nonempty_out:
+                    continue
+                if prog == "sed":
                     parsed = _parse_sed_slice(args)
                     if not parsed:
                         continue
                     a_raw, b_raw, file_args = parsed
+                    use_out_tok = out_tok_full if (is_single_cmd and len(file_args) == 1) else None
                     for fidx, raw_fp in enumerate(file_args):
                         fp = _resolve_local_path(raw_fp, c_cwd, c_vmap)
                         if not fp or fp in full_cats:
@@ -895,16 +1199,17 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                         sub_tok = count_tokens("".join(lines[a_ln - 1:b_ln]))
                         if sub_tok is None:
                             continue
-                        sent_tok = max(sub_tok, out_tok_full) if out_tok_full is not None else sub_tok
+                        sent_tok = max(sub_tok, use_out_tok) if use_out_tok is not None else sub_tok
                         if sent_tok < ft:
                             ref = key((sid, key(txt)))
                             if rec_or_exists("focus-read", (call_key, "sed", idx, fidx), ft, sent_tok, ref):
                                 recorded = True
-                elif not is_loop and prog in ("head", "tail"):
+                elif prog in ("head", "tail"):
                     parsed = _parse_head_tail(args)
                     if not parsed:
                         continue
                     n_ln, file_args = parsed
+                    use_out_tok = out_tok_full if (is_single_cmd and len(file_args) == 1) else None
                     for fidx, raw_fp in enumerate(file_args):
                         fp = _resolve_local_path(raw_fp, c_cwd, c_vmap)
                         if not fp or fp in full_cats:
@@ -919,7 +1224,7 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                         sub_tok = count_tokens(sub)
                         if sub_tok is None:
                             continue
-                        sent_tok = max(sub_tok, out_tok_full) if out_tok_full is not None else sub_tok
+                        sent_tok = max(sub_tok, use_out_tok) if use_out_tok is not None else sub_tok
                         if sent_tok < ft:
                             ref = key((sid, key(txt)))
                             if rec_or_exists("focus-read", (call_key, prog, idx, fidx), ft, sent_tok, ref):
@@ -1146,7 +1451,8 @@ def logs(d, path, a, s, start, emit_usage=True):
                             cwd = px["cwd"]
                         elif px.get("type") in ("function_call", "custom_tool_call"):
                             pargs, pcwd = _extract_codex_cmd(px.get("arguments", px.get("input", "")), cwd)
-                            _update_vmap(pargs, vmap)
+                            if pcwd == cwd:
+                                _update_vmap(pargs, vmap, cwd)
                             cid = px.get("call_id")
                             if need_call and cid:
                                 pt = int(datetime.datetime.fromisoformat(prow["timestamp"]).timestamp())
@@ -1202,12 +1508,12 @@ def logs(d, path, a, s, start, emit_usage=True):
                             context(d, sid, t, s["model"])
                         continue
                     if x.get("type") in ("function_call_output", "custom_tool_call_output"):
+                        cid = x.get("call_id")
+                        call_info = calls.pop(cid, None) if cid else None
                         if t >= start:
                             matched = identify(d, x.get("output"), t, a, sid)
                             if not matched and encoder() is not None:
-                                cid = x.get("call_id")
                                 out_text = _flatten_output(x.get("output"))
-                                call_info = calls.pop(cid, None) if cid else None
                                 if call_info is not None:
                                     ct, cname, cargs, cvmap, ccwd = call_info
                                     if cname in _EXEC_TOOLS:
@@ -1223,7 +1529,8 @@ def logs(d, path, a, s, start, emit_usage=True):
                         continue
                     if x.get("type") in ("function_call", "custom_tool_call"):
                         cargs, pcwd = _extract_codex_cmd(x.get("arguments", x.get("input", "")), cwd)
-                        _update_vmap(cargs, vmap)
+                        if pcwd == cwd:
+                            _update_vmap(cargs, vmap, cwd)
                         cid = x.get("call_id")
                         if cid:
                             calls[cid] = (t, str(x.get("name", "")), cargs, dict(vmap), pcwd)
@@ -1346,43 +1653,44 @@ def logs(d, path, a, s, start, emit_usage=True):
                     elif t >= start and row.get("type") == "user":
                         for v in row.get("message", {}).get("content", []):
                             if isinstance(v, dict) and v.get("type") == "tool_result":
+                                tid = v.get("tool_use_id")
+                                call_info = calls.pop(tid, None) if tid else None
                                 matched = identify(d, v.get("content"), t, a, sid)
-                                if not matched and encoder() is not None:
-                                    tid = v.get("tool_use_id")
-                                    call_info = calls.pop(tid, None) if tid else None
-                                    if call_info is not None:
-                                        ct, tname, inp, ccwd = call_info
-                                        out_text = _flatten_output(v.get("content"))
-                                        ev_t = ct if ct >= start else t
-                                        if not isinstance(inp, dict):
-                                            continue
-                                        if tname == "Read" and ("offset" in inp or "limit" in inp):
-                                            fp = _resolve_local_path(inp.get("file_path"), ccwd, None)
-                                            if fp:
-                                                txt, ft = read_local_text(fp)
-                                                st_tok = count_tokens(out_text)
-                                                if txt is not None and ft and st_tok is not None and st_tok < ft:
-                                                    ref = key((sid, key(txt)))
-                                                    record_auto_pair(
-                                                        d, ev_t, "focus-read", "other", a, sid,
-                                                        (tid, "Read"), ft, st_tok, ref=ref,
-                                                    )
-                                        elif tname == "Grep" and inp.get("path"):
-                                            fp = _resolve_local_path(inp.get("path"), ccwd, None)
-                                            if fp:
-                                                txt, ft = read_local_text(fp)
-                                                st_tok = count_tokens(out_text)
-                                                if txt is not None and ft and st_tok is not None and st_tok < ft:
-                                                    ref = key((sid, key(txt)))
-                                                    record_auto_pair(
-                                                        d, ev_t, "focus-search", "other", a, sid,
-                                                        (tid, "Grep"), ft, st_tok, ref=ref,
-                                                    )
-                                        elif tname == "Bash":
-                                            measure_shell(
-                                                d, str(inp.get("command", "")), out_text,
-                                                ev_t, a, sid, tid, cwd=ccwd, raw_sid=raw_sid,
-                                            )
+                                if not matched and not v.get("is_error") and encoder() is not None and call_info is not None:
+                                    ct, tname, inp, ccwd = call_info
+                                    out_text = _flatten_output(v.get("content"))
+                                    if out_text.lstrip().startswith("<tool_use_error>"):
+                                        continue
+                                    ev_t = ct if ct >= start else t
+                                    if not isinstance(inp, dict):
+                                        continue
+                                    if tname == "Read" and ("offset" in inp or "limit" in inp):
+                                        fp = _resolve_local_path(inp.get("file_path"), ccwd, None)
+                                        if fp:
+                                            txt, ft = read_local_text(fp)
+                                            st_tok = count_tokens(out_text)
+                                            if txt is not None and ft and st_tok is not None and st_tok < ft:
+                                                ref = key((sid, key(txt)))
+                                                record_auto_pair(
+                                                    d, ev_t, "focus-read", "other", a, sid,
+                                                    (tid, "Read"), ft, st_tok, ref=ref,
+                                                )
+                                    elif tname == "Grep" and inp.get("path"):
+                                        fp = _resolve_local_path(inp.get("path"), ccwd, None)
+                                        if fp:
+                                            txt, ft = read_local_text(fp)
+                                            st_tok = count_tokens(out_text)
+                                            if txt is not None and ft and st_tok is not None and st_tok < ft:
+                                                ref = key((sid, key(txt)))
+                                                record_auto_pair(
+                                                    d, ev_t, "focus-search", "other", a, sid,
+                                                    (tid, "Grep"), ft, st_tok, ref=ref,
+                                                )
+                                    elif tname == "Bash":
+                                        measure_shell(
+                                            d, str(inp.get("command", "")), out_text,
+                                            ev_t, a, sid, tid, cwd=ccwd, raw_sid=raw_sid,
+                                        )
             except (ValueError, KeyError, TypeError, AttributeError):
                 s["bad"] = s.get("bad", 0) + 1
 
@@ -1460,13 +1768,14 @@ def ag(d, path, s, start, now, emit_usage=True):
                             f140_2 = dict(fields(f140[2]))
                             if 3 in f140_2:
                                 info = dict(fields(f140_2[3]))
-                    if info.get(5) == b"Running" and 1 not in f140_2:
+                    status = info.get(5)
+                    if status == b"Running" and 1 not in f140_2:
                         if len(new_pending) < 64:
                             new_pending.append(idx)
                         s["step_idx"] = max(s.get("step_idx", -1), idx)
                         continue
                     s["step_idx"] = max(s.get("step_idx", -1), idx)
-                    if st_ts < start:
+                    if st_ts < start or status in (b"Error", b"Failed", b"Canceled", b"Cancelled", b"Rejected"):
                         continue
                     emitted = (
                         f140_2[1].decode(errors="ignore")
@@ -1480,8 +1789,13 @@ def ag(d, path, s, start, now, emit_usage=True):
                             full_term = t10[4].decode(errors="ignore")
                     matched = identify(d, full_term or emitted, st_ts, "Antigravity", sid, end_t=end_ts)
                     if not matched and encoder() is not None:
+                        has_ok_emitted = (
+                            1 in f140_2
+                            and bool(emitted.strip())
+                            and not emitted.lstrip().startswith(("Error:", "Error ", "Failed ", "Cannot ", "Permission denied"))
+                        )
                         if tname == "read_file":
-                            if any(k in targs for k in ("StartLine", "EndLine", "ByteOffset")):
+                            if has_ok_emitted and any(k in targs for k in ("StartLine", "EndLine", "ByteOffset")):
                                 fp = targs.get("Path", "")
                                 txt, ft = read_local_text(fp)
                                 st_tok = count_tokens(emitted)
@@ -1492,15 +1806,16 @@ def ag(d, path, s, start, now, emit_usage=True):
                                         (f"step-{idx}", "read_file"), ft, st_tok, ref=ref,
                                     )
                         elif tname == "grep_search":
-                            sp = targs.get("SearchPath", "")
-                            txt, ft = read_local_text(sp)
-                            st_tok = count_tokens(emitted)
-                            if txt is not None and ft and st_tok is not None and st_tok < ft:
-                                ref = key((sid, key(txt)))
-                                record_auto_pair(
-                                    d, st_ts, "focus-search", "other", "Antigravity", sid,
-                                    (f"step-{idx}", "grep_search"), ft, st_tok, ref=ref,
-                                )
+                            if has_ok_emitted:
+                                sp = targs.get("SearchPath", "")
+                                txt, ft = read_local_text(sp)
+                                st_tok = count_tokens(emitted)
+                                if txt is not None and ft and st_tok is not None and st_tok < ft:
+                                    ref = key((sid, key(txt)))
+                                    record_auto_pair(
+                                        d, st_ts, "focus-search", "other", "Antigravity", sid,
+                                        (f"step-{idx}", "grep_search"), ft, st_tok, ref=ref,
+                                    )
                         elif tname == "run_command":
                             did = measure_shell(
                                 d, str(targs.get("CommandLine", "")),

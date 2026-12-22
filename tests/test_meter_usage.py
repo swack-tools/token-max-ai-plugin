@@ -218,14 +218,14 @@ with tempfile.TemporaryDirectory() as tmp:
     esid = meter.key(('Codex', '33333333-3333-3333-3333-333333333333'))
     egot = d.execute('select op, full, sent, paged from pairs join attribution on pair=pairs.rowid where sid=? order by pairs.rowid', (esid,)).fetchall()
     # m1 rg on multi_a (160) + multi_b (120) -> 2 focus-search rows, m2 sed on multi_b -> deduped (0, 12, 1),
-    # m3 head+tail on third (60) -> (60, 12, 0) then (0, 6, 1), m4 prkit read (80, 8, 0), m5 prkit page (0, 8, 0).
+    # m3 head+tail on third (60) -> (60, 12, 0) then (0, 6, 1), m4 prkit read (80, 8, 1), m5 prkit page (0, 8, 0).
     assert egot == [
         ('focus-search', 160, 2, 0),
         ('focus-search', 120, 0, 0),
         ('focus-read', 0, 12, 1),
         ('focus-read', 60, 12, 0),
         ('focus-read', 0, 6, 1),
-        ('read', 80, 8, 0),
+        ('read', 80, 8, 1),
         ('page', 0, 8, 0),
     ], egot
 
@@ -478,5 +478,104 @@ with tempfile.TemporaryDirectory() as tmp:
     cdsid = meter.key(('Codex', 'ffffffff-ffff-ffff-ffff-ffffffffffff'))
     cdgot = d.execute('select op, full, sent from pairs join attribution on pair=pairs.rowid where sid=? order by pairs.rowid', (cdsid,)).fetchall()
     assert cdgot == [('focus-read', 60, 9), ('focus-search', 500, 2)], cdgot
+
+    # 7. Finding 1: Failed Claude tool_result (is_error: true) and failed Antigravity step must not infer savings.
+    err_claude = root / 'claude-12121212-1212-1212-1212-121212121212.jsonl'
+    err_claude.write_text(''.join(json.dumps(r) + chr(10) for r in [
+        {'timestamp': iso(t0), 'type': 'assistant', 'cwd': str(root), 'message': {'id': 'em1', 'model': 'claude-test', 'usage': {'input_tokens': 10, 'cache_read_input_tokens': 0, 'output_tokens': 5}, 'content': [
+            {'type': 'tool_use', 'id': 'eu1', 'name': 'Read', 'input': {'file_path': str(other), 'offset': 1, 'limit': 5}},
+            {'type': 'tool_use', 'id': 'eu2', 'name': 'Grep', 'input': {'path': str(other), 'pattern': 'row_1'}},
+            {'type': 'tool_use', 'id': 'eu3', 'name': 'Bash', 'input': {'command': 'head -n 5 second_file.py'}},
+        ]}},
+        {'timestamp': iso(t0 + 1), 'type': 'user', 'cwd': str(root), 'message': {'content': [
+            {'type': 'tool_result', 'tool_use_id': 'eu1', 'is_error': True, 'content': 'Permission denied'},
+            {'type': 'tool_result', 'tool_use_id': 'eu2', 'is_error': True, 'content': 'Permission denied'},
+            {'type': 'tool_result', 'tool_use_id': 'eu3', 'is_error': True, 'content': 'Permission denied'},
+        ]}},
+    ]))
+    meter.logs(d, err_claude, 'Claude', {}, t0 - 10, emit_usage=False)
+    ecsid = meter.key(('Claude', '12121212-1212-1212-1212-121212121212'))
+    assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (ecsid,)).fetchone()[0] == 0
+
+    def make_read_step(status, emitted):
+        f5 = pf(1, pf(1, t0)) + pf(4, pf(2, b'read_file') + pf(3, json.dumps({'Path': str(other), 'StartLine': 1, 'EndLine': 5}).encode()))
+        info = pf(5, status)
+        f140_2 = pf(1, emitted) + pf(3, info)
+        return pf(5, f5) + pf(140, pf(2, f140_2))
+    ag_err = root / 'ag_err.db'
+    adb3 = sqlite3.connect(ag_err)
+    adb3.execute('create table gen_metadata (idx integer primary key, data blob)')
+    adb3.execute('create table steps (idx integer primary key, step_type integer, step_payload blob)')
+    adb3.execute('insert into steps values (1, 132, ?)', (make_read_step(b'Error', b'Permission denied'),))
+    adb3.commit()
+    adb3.close()
+    meter.ag(d, ag_err, {}, t0 - 10, t0 + 10)
+    aesid = meter.key(('Antigravity', ag_err.stem))
+    assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (aesid,)).fetchone()[0] == 0
+
+    # 8. Finding 2: Conditional branches, short-circuit operators, functions, tail +N, and stdout redirection.
+    cond_log = root / 'rollout-13131313-1313-1313-1313-131313131313.jsonl'
+    cond_cmds = [
+        ('cd_1', 'if false; then head -n 10 loop_sample.py; fi', 'skipped'),
+        ('cd_2', 'false && head -n 10 loop_sample.py; echo done', 'done'),
+        ('cd_3', 'true || head -n 10 loop_sample.py', 'ok'),
+        ('cd_4', 'case x in y) head -n 10 loop_sample.py ;; esac', 'ok'),
+        ('cd_5', 'f() { head -n 10 loop_sample.py; }', 'ok'),
+        ('cd_6', 'tail -n +1 loop_sample.py', 'l1'),
+        ('cd_7', 'head -n 5 loop_sample.py > /dev/null; echo ok', 'ok'),
+    ]
+    cond_rows = [{'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}}]
+    for i, (cid, ccmd, cout) in enumerate(cond_cmds):
+        cond_rows.append({'timestamp': iso(t0 + 1 + i * 2), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': cid, 'name': 'exec_command', 'arguments': json.dumps({'cmd': ccmd})}})
+        cond_rows.append({'timestamp': iso(t0 + 2 + i * 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': cid, 'output': cout}})
+    cond_log.write_text(''.join(json.dumps(r) + chr(10) for r in cond_rows))
+    meter.logs(d, cond_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    cosid = meter.key(('Codex', '13131313-1313-1313-1313-131313131313'))
+    assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (cosid,)).fetchone()[0] == 0
+
+    # 9. Finding 3: Preserve nested tools.exec_command workdir/cwd and reject dynamic/branching JS calls.
+    js_log = root / 'rollout-14141414-1414-1414-1414-141414141414.jsonl'
+    js_rows = [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'js1', 'name': 'exec', 'arguments': 'await tools.exec_command({ cmd: "head -n 3 subfile.py", workdir: "subdir" })'}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'js1', 'output': 'child_1 a b'}},
+        {'timestamp': iso(t0 + 3), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'js2', 'name': 'exec', 'arguments': 'await tools.exec_command({ workdir: ' + json.dumps(str(subdir)) + ', cmd: ' + json.dumps("sed -n " + chr(39) + "1,2p" + chr(39) + " subfile.py") + ' })'}},
+        {'timestamp': iso(t0 + 4), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'js2', 'output': 'child_1 a b'}},
+        {'timestamp': iso(t0 + 5), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'js3', 'name': 'exec', 'arguments': 'await tools.exec_command({ cmd: "head -n 3 subfile.py", workdir: targetDir })'}},
+        {'timestamp': iso(t0 + 6), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'js3', 'output': 'child_1 a b'}},
+        {'timestamp': iso(t0 + 7), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'js4', 'name': 'exec', 'arguments': 'if (false) { await tools.exec_command({ cmd: "head -n 3 subfile.py" }); }'}},
+        {'timestamp': iso(t0 + 8), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'js4', 'output': 'skipped'}},
+    ]
+    js_log.write_text(''.join(json.dumps(r) + chr(10) for r in js_rows))
+    meter.logs(d, js_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    jsid = meter.key(('Codex', '14141414-1414-1414-1414-141414141414'))
+    jsgot = d.execute('select op, full, sent, paged from pairs join attribution on pair=pairs.rowid where sid=? order by pairs.rowid', (jsid,)).fetchall()
+    assert jsgot == [('focus-read', 60, 9, 0), ('focus-read', 0, 6, 1)], jsgot
+
+    # 10. Finding 4: Unwrapped prkit read preserves paged flag and feeds report() eligible-reads metric.
+    import contextlib, io
+    h_unp = 'c' * 64
+    h_pag = 'd' * 64
+    (pages_dir / h_unp).write_text(' '.join(f'u{i}' for i in range(200)))
+    (pages_dir / h_pag).write_text(' '.join(f'p{i}' for i in range(3200)))
+    t_elig = t0 - 1000
+    pr_log = root / 'rollout-15151515-1515-1515-1515-151515151515.jsonl'
+    pr_rows = [
+        {'timestamp': iso(t_elig), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t_elig + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'pr1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'prkit read short.log'})}},
+        {'timestamp': iso(t_elig + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'pr1', 'output': json.dumps({'handle': '@' + h_unp, 'offset': 0, 'next': None, 'bytes': 500})}},
+        {'timestamp': iso(t_elig + 3), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'pr2', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'prkit read long.log'})}},
+        {'timestamp': iso(t_elig + 4), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'pr2', 'output': json.dumps({'handle': '@' + h_pag, 'offset': 0, 'next': 100, 'bytes': 500})}},
+    ]
+    pr_log.write_text(''.join(json.dumps(r) + chr(10) for r in pr_rows))
+    meter.logs(d, pr_log, 'Codex', {}, t_elig - 10, emit_usage=False)
+    prsid = meter.key(('Codex', '15151515-1515-1515-1515-151515151515'))
+    prgot = d.execute('select op, full, paged from pairs join attribution on pair=pairs.rowid where sid=? order by pairs.rowid', (prsid,)).fetchall()
+    assert prgot == [('read', 200, 0), ('read', 3200, 1)], prgot
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        meter.report(d, t0, 60)
+    rep_out = buf.getvalue()
+    assert 'Completed 15m windows without a follow-up · 1/1 eligible reads (100.0%)' in rep_out, rep_out
     d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)
