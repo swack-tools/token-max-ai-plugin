@@ -906,10 +906,12 @@ def ag(d, path, s, start, now, emit_usage=True):
     with closing(
         sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)
     ) as db:
-        if emit_usage and "idx" not in s and path.stat().st_birthtime < start:
-            s["idx"] = db.execute(
-                "select coalesce(max(idx),-1) from gen_metadata"
-            ).fetchone()[0]
+        if emit_usage and "idx" not in s:
+            st = path.stat()
+            if getattr(st, "st_birthtime", st.st_mtime) < start:
+                s["idx"] = db.execute(
+                    "select coalesce(max(idx),-1) from gen_metadata"
+                ).fetchone()[0]
         sid = key(("Antigravity", path.stem))
         start_step = -1 if not emit_usage else s.get("step_idx", -1)
         pending_in = (
