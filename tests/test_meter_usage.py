@@ -396,5 +396,50 @@ with tempfile.TemporaryDirectory() as tmp:
     bpsid = meter.key(('Codex', '99999999-9999-9999-9999-999999999999'))
     bpgot = d.execute('select op, full, sent from pairs join attribution on pair=pairs.rowid where sid=?', (bpsid,)).fetchall()
     assert bpgot == [('focus-read', 500, 15)], bpgot
+
+    # 1. Running exec_command returning session_id must be excluded (incomplete output).
+    run_log = root / 'rollout-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl'
+    run_log.write_text(''.join(json.dumps(r) + chr(10) for r in [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'rn1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'rg w1 loop_sample.py'})}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'rn1', 'output': '{"session_id":12345,"output":"Process running with session ID 12345"}'}},
+    ]))
+    meter.logs(d, run_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    rsid = meter.key(('Codex', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'))
+    assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (rsid,)).fetchone()[0] == 0
+
+    # 2. Failed unwrapped prkit refresh must not compare error text against cached ledger snapshot.
+    fail_log = root / 'rollout-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.jsonl'
+    fail_log.write_text(''.join(json.dumps(r) + chr(10) for r in [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'fl1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'prkit refresh acme/repo 42'})}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'fl1', 'output': 'prkit: authentication failed'}},
+    ]))
+    meter.logs(d, fail_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    fsid = meter.key(('Codex', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'))
+    assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (fsid,)).fetchone()[0] == 0
+
+    # 3. Replaying a truncated bounded read must not trigger fallback and insert a second row.
+    tr_log = root / 'rollout-cccccccc-cccc-cccc-cccc-cccccccccccc.jsonl'
+    tr_log.write_text(''.join(json.dumps(r) + chr(10) for r in [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'function_call', 'call_id': 'tr1', 'name': 'exec_command', 'arguments': json.dumps({'cmd': 'head -n 5 loop_sample.py'})}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'tr1', 'output': '{"original_token_count":50,"output":"Warning: truncated output one two"}'}},
+    ]))
+    meter.logs(d, tr_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    meter.logs(d, tr_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    tsid = meter.key(('Codex', 'cccccccc-cccc-cccc-cccc-cccccccccccc'))
+    assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (tsid,)).fetchone()[0] == 1
+
+    # 4. Non-executable tools (e.g. apply_patch) must never infer shell reads.
+    patch_log = root / 'rollout-dddddddd-dddd-dddd-dddd-dddddddddddd.jsonl'
+    patch_log.write_text(''.join(json.dumps(r) + chr(10) for r in [
+        {'timestamp': iso(t0), 'type': 'session_meta', 'payload': {'cwd': str(root)}},
+        {'timestamp': iso(t0 + 1), 'type': 'response_item', 'payload': {'type': 'custom_tool_call', 'call_id': 'pt1', 'name': 'apply_patch', 'input': '*** Begin Patch\\n+head -n 5 loop_sample.py\\n*** End Patch'}},
+        {'timestamp': iso(t0 + 2), 'type': 'response_item', 'payload': {'type': 'custom_tool_call_output', 'call_id': 'pt1', 'output': 'Success'}},
+    ]))
+    meter.logs(d, patch_log, 'Codex', {}, t0 - 10, emit_usage=False)
+    psid = meter.key(('Codex', 'dddddddd-dddd-dddd-dddd-dddddddddddd'))
+    assert d.execute('select count(*) from pairs join attribution on pair=pairs.rowid where sid=?', (psid,)).fetchone()[0] == 0
     d.close()
 """], cwd=Path(__file__).resolve().parents[1]/'plugins/token-max/meter', check=True)

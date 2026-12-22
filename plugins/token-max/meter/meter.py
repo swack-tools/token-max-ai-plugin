@@ -21,6 +21,10 @@ _RE_QUIET_LOG = re.compile(r"logs=(/[^\s\"'\\]+/\.codex/quiet-logs/[^\s\"'\\]+)"
 _RE_TRUNC_JSON = re.compile(r'"original_token_count"\s*:\s*(\d+)\s*,\s*"output"\s*:\s*"((?:\\.|[^"\\])*)"')
 _RE_TRUNC_WARN = re.compile(r"Warning: truncated output \(original token count: (\d+)\)")
 _RE_SHELL_LOOP = re.compile(r"(?:^|[;&|(\n])[ \t]*(?:for|while|until)[ \t]+|\bdo\b[ \t]*[;\n]|\bdone\b")
+_RE_RUNNING_SHELL = re.compile(r'Process running with session ID\b|"session_id"\s*:\s*\d+')
+_RE_NONZERO_EXIT = re.compile(r'"exit_code"\s*:\s*[1-9]\d*|Process exited with code [1-9]\d*')
+_EXEC_TOOLS = frozenset({"exec", "exec_command", "shell", "shell_command", "local_shell", "bash", "container.exec"})
+_PRKIT_OK_KEYS = frozenset({"head", "state", "version", "current", "items", "target", "actor", "changed", "ok", "timeout", "unchanged", "merged", "threads", "ci", "codex"})
 _RE_PRKIT_CMD = re.compile(r"(?:prkit(?:_cli\.py)?|-m[ \t]+prkit)[ \t]+(show|refresh|delta|watch|turn)[ \t]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)[ \t]+(\d+)")
 _SKIP_ASSIGN_KEYS = frozenset({"cmd", "max_output_tokens", "yield_time_ms", "session_id", "offset", "limit", "radius"})
 
@@ -314,6 +318,16 @@ def _measure_output_fallback(d, out_text, t, client, sid, call_key):
     return recorded
 
 
+def _auto_digest_exists(d, client, sid, digest_seed):
+    return (
+        d.execute(
+            "select 1 from attribution where digest=? limit 1",
+            (key(("auto", client, sid, digest_seed)),),
+        ).fetchone()
+        is not None
+    )
+
+
 def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid=None):
     prkit_home = Path(os.environ.get("PRKIT_HOME", H / ".local/state/prkit"))
     if out_text:
@@ -348,7 +362,7 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid
                         if record_auto_pair(
                             d, t, "read", p, client, sid,
                             (call_key, "prkit-read", h), full_tok, sent_tok, ref=primary_ref,
-                        ):
+                        ) or _auto_digest_exists(d, client, sid, (call_key, "prkit-read", h)):
                             return True
                 elif obj["offset"] > 0:
                     row = None
@@ -368,12 +382,28 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid
                                 d, t, "page", row[0], client, sid,
                                 (call_key, "prkit-page", h, obj["offset"]),
                                 0, sent_tok, ref=matched_ref, dedup_ref=False,
-                            ):
+                            ) or _auto_digest_exists(d, client, sid, (call_key, "prkit-page", h, obj["offset"])):
                                 return True
     m = _RE_PRKIT_CMD.search(cmd)
     if m and out_text:
+        if "prkit:" in out_text or _RE_NONZERO_EXIT.search(out_text):
+            return False
         tail = re.split(r"[;|&\n]", cmd[m.end():], maxsplit=1)[0]
         if re.search(r"(?:^|\s)--section(?:=|\s|$)", tail):
+            return False
+        has_prkit_json = False
+        for line in out_text.splitlines():
+            sline = line.strip()
+            if len(sline) < 2 or not sline.startswith("{") or not sline.endswith("}"):
+                continue
+            try:
+                obj = json.loads(sline)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(obj, dict) and (obj.keys() & _PRKIT_OK_KEYS):
+                has_prkit_json = True
+                break
+        if not has_prkit_json:
             return False
         subcmd, repo, num_s = m.group(1), m.group(2).lower(), m.group(3)
         ledger = prkit_home / "ledger.db"
@@ -397,10 +427,11 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid
                         sent_tok = count_tokens(out_text)
                         if full_tok and sent_tok is not None:
                             p = {"delta": "review", "watch": "CI", "turn": "merge"}.get(subcmd, "PR")
+                            seed = (call_key, "prkit-cmd", subcmd, rec_key)
                             if record_auto_pair(
                                 d, t, subcmd, p, client, sid,
-                                (call_key, "prkit-cmd", subcmd, rec_key), full_tok, sent_tok,
-                            ):
+                                seed, full_tok, sent_tok,
+                            ) or _auto_digest_exists(d, client, sid, seed):
                                 return True
             except (sqlite3.Error, ValueError, TypeError, OSError):
                 pass  # Unreadable or incompatible PR Kit ledger is optional.
@@ -409,6 +440,8 @@ def _measure_unwrapped_prkit(d, cmd, out_text, t, client, sid, call_key, raw_sid
 
 def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=None, raw_sid=None):
     if encoder() is None:
+        return False
+    if isinstance(out_text, str) and _RE_RUNNING_SHELL.search(out_text):
         return False
     recorded = False
     if isinstance(cmd, str) and cmd:
@@ -434,6 +467,11 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                 file_cache[fp] = read_local_text(fp)
             return file_cache[fp]
 
+        def rec_or_exists(op, seed, ft, st_tok, ref, dedup_ref=True):
+            if record_auto_pair(d, t, op, "other", client, sid, seed, ft, st_tok, ref=ref, dedup_ref=dedup_ref):
+                return True
+            return _auto_digest_exists(d, client, sid, seed)
+
         if not is_loop:
             for idx, sm in enumerate(_RE_SED_SLICE.finditer(exec_args)):
                 fp = _resolve_local_path(sm.group(3), cwd, vmap)
@@ -453,10 +491,7 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                 sent_tok = max(sub_tok, out_tok_full) if out_tok_full is not None else sub_tok
                 if sent_tok < ft:
                     ref = key((sid, key(txt)))
-                    if record_auto_pair(
-                        d, t, "focus-read", "other", client, sid,
-                        (call_key, "sed", idx), ft, sent_tok, ref=ref,
-                    ):
+                    if rec_or_exists("focus-read", (call_key, "sed", idx), ft, sent_tok, ref):
                         recorded = True
 
             for idx, hm in enumerate(_RE_HEAD_TAIL.finditer(exec_args)):
@@ -477,10 +512,7 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                 sent_tok = max(sub_tok, out_tok_full) if out_tok_full is not None else sub_tok
                 if sent_tok < ft:
                     ref = key((sid, key(txt)))
-                    if record_auto_pair(
-                        d, t, "focus-read", "other", client, sid,
-                        (call_key, hm.group(1), idx), ft, sent_tok, ref=ref,
-                    ):
+                    if rec_or_exists("focus-read", (call_key, hm.group(1), idx), ft, sent_tok, ref):
                         recorded = True
 
         for idx, gm in enumerate(_RE_RG_GREP.finditer(exec_args)):
@@ -511,11 +543,7 @@ def measure_shell(d, cmd, out_text, t, client, sid, call_key, cwd=None, vmap=Non
                         continue
                     seen_refs.add(r)
                     s_part = sent_tok if not wrote_any else 0
-                    if record_auto_pair(
-                        d, t, "focus-search", "other", client, sid,
-                        (call_key, "rg", idx, fidx), ft, s_part,
-                        ref=r, dedup_ref=True,
-                    ):
+                    if rec_or_exists("focus-search", (call_key, "rg", idx, fidx), ft, s_part, r):
                         wrote_any = True
                 if wrote_any:
                     recorded = True
@@ -774,12 +802,13 @@ def logs(d, path, a, s, start, emit_usage=True):
                                 out_text = _flatten_output(x.get("output"))
                                 call_info = calls.pop(cid, None) if cid else None
                                 if call_info is not None:
-                                    ct, _, cargs, cvmap, ccwd = call_info
-                                    measure_shell(
-                                        d, cargs, out_text, ct if ct >= start else t,
-                                        a, sid, cid or (ts, t), cwd=ccwd, vmap=cvmap,
-                                        raw_sid=raw_sid,
-                                    )
+                                    ct, cname, cargs, cvmap, ccwd = call_info
+                                    if cname in _EXEC_TOOLS:
+                                        measure_shell(
+                                            d, cargs, out_text, ct if ct >= start else t,
+                                            a, sid, cid or (ts, t), cwd=ccwd, vmap=cvmap,
+                                            raw_sid=raw_sid,
+                                        )
                                 else:
                                     _measure_output_fallback(
                                         d, out_text, t, a, sid, cid or (ts, t),
