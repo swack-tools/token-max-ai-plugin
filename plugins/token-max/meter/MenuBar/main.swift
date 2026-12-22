@@ -114,7 +114,7 @@ struct Snapshot {
 @MainActor final class Dashboard: ObservableObject {
     static let periodKey = "selectedWindowSeconds"
     @Published var snap = Snapshot()
-    @Published var hoveredSkill: HoveredSkill?
+    let hover = HoverState()
     @Published var window: Int = {
         if UserDefaults.standard.object(forKey: periodKey) != nil {
             let saved = UserDefaults.standard.integer(forKey: periodKey)
@@ -123,7 +123,7 @@ struct Snapshot {
         return 86400
     }() {
         didSet {
-            hoveredSkill = nil
+            hover.reset()
             UserDefaults.standard.set(window, forKey: Self.periodKey)
             refresh()
         }
@@ -154,6 +154,7 @@ struct Snapshot {
         let title = current.error == nil ? current.headline : (previous[window] == nil ? "!" : current.headline + " ⚠")
         status.button?.title = " " + title + (current.stale && current.error == nil ? " ⚠" : "")
         status.button?.toolTip = current.error ?? "\(periodLabel)\nTool output reduction: \(current.total.percent)\nEstimated token savings: \(current.estimate)"
+        hover.revalidateCurrent()
     }
 }
 struct HoveredSkill: Equatable {
@@ -161,30 +162,53 @@ struct HoveredSkill: Equatable {
     let frame: CGRect
 }
 
-@MainActor final class HoverTrackingView: NSView {
-    var onHover: ((CGRect?) -> Void)?
-    private var area: NSTrackingArea?
-    private var active = false
+@MainActor final class HoverState: NSObject, ObservableObject {
+    @Published var current: HoveredSkill?
+    private var isLiveScrolling = false
+    private var scrollCooldownUntil: CFAbsoluteTime = 0
     private weak var observedClip: NSClipView?
     private weak var observedScroll: NSScrollView?
     private var observingPopoverClose = false
+    private var postScrollArea: NSTrackingArea?
+    private struct WeakDetector {
+        weak var view: HoverTrackingView?
+    }
+    private var detectors: [WeakDetector] = []
 
     deinit {
         NotificationCenter.default.removeObserver(self)
     }
 
-    var isActiveHover: Bool { active }
-    var hasScrollObserver: Bool { observedClip != nil }
+    var canActivate: Bool {
+        !isLiveScrolling && CFAbsoluteTimeGetCurrent() >= scrollCooldownUntil
+    }
 
-    fileprivate func attachScrollObserver() {
-        let scroll = enclosingScrollView
-        let clip = scroll?.contentView
-        if clip !== observedClip {
-            if let old = observedClip {
-                NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: old)
-            }
-            observedClip = clip
-            if let clip {
+    var hasScrollObserver: Bool {
+        observedClip != nil && observedScroll != nil
+    }
+
+    func register(_ view: HoverTrackingView) {
+        detectors.removeAll { $0.view == nil || $0.view === view }
+        detectors.append(WeakDetector(view: view))
+    }
+
+    func unregister(_ view: HoverTrackingView) {
+        detectors.removeAll { $0.view == nil || $0.view === view }
+        if detectors.isEmpty {
+            detachObservers()
+        }
+    }
+
+    func attachScrollIfNeeded(from view: HoverTrackingView) {
+        register(view)
+        if let scroll = view.enclosingScrollView {
+            let clip = scroll.contentView
+            if clip !== observedClip {
+                removePostScrollArea()
+                if let old = observedClip {
+                    NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: old)
+                }
+                observedClip = clip
                 clip.postsBoundsChangedNotifications = true
                 NotificationCenter.default.addObserver(
                     self,
@@ -193,22 +217,27 @@ struct HoveredSkill: Equatable {
                     object: clip
                 )
             }
-        }
-        if scroll !== observedScroll {
-            if let old = observedScroll {
-                NotificationCenter.default.removeObserver(self, name: NSScrollView.willStartLiveScrollNotification, object: old)
-            }
-            observedScroll = scroll
-            if let scroll {
+            if scroll !== observedScroll {
+                if let old = observedScroll {
+                    NotificationCenter.default.removeObserver(self, name: NSScrollView.willStartLiveScrollNotification, object: old)
+                    NotificationCenter.default.removeObserver(self, name: NSScrollView.didEndLiveScrollNotification, object: old)
+                }
+                observedScroll = scroll
                 NotificationCenter.default.addObserver(
                     self,
-                    selector: #selector(clipBoundsChanged(_:)),
+                    selector: #selector(willStartLiveScroll(_:)),
                     name: NSScrollView.willStartLiveScrollNotification,
+                    object: scroll
+                )
+                NotificationCenter.default.addObserver(
+                    self,
+                    selector: #selector(didEndLiveScroll(_:)),
+                    name: NSScrollView.didEndLiveScrollNotification,
                     object: scroll
                 )
             }
         }
-        if window != nil && !observingPopoverClose {
+        if view.window != nil && !observingPopoverClose {
             NotificationCenter.default.addObserver(
                 self,
                 selector: #selector(popoverWillCloseNotification(_:)),
@@ -219,13 +248,15 @@ struct HoveredSkill: Equatable {
         }
     }
 
-    private func detachScrollObserver() {
+    private func detachObservers() {
+        removePostScrollArea()
         if let old = observedClip {
             NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: old)
             observedClip = nil
         }
         if let old = observedScroll {
             NotificationCenter.default.removeObserver(self, name: NSScrollView.willStartLiveScrollNotification, object: old)
+            NotificationCenter.default.removeObserver(self, name: NSScrollView.didEndLiveScrollNotification, object: old)
             observedScroll = nil
         }
         if observingPopoverClose {
@@ -234,18 +265,125 @@ struct HoveredSkill: Equatable {
         }
     }
 
-    private func clearHover() {
-        guard active else { return }
+    private func removePostScrollArea() {
+        if let area = postScrollArea {
+            observedClip?.removeTrackingArea(area)
+            postScrollArea = nil
+        }
+    }
+
+    private func clearActive() {
+        for item in detectors {
+            item.view?.clearActiveFlag()
+        }
+        if current != nil {
+            current = nil
+        }
+    }
+
+    private func armPostScrollPick() {
+        guard postScrollArea == nil, let clip = observedClip else { return }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        clip.addTrackingArea(area)
+        postScrollArea = area
+    }
+
+    @objc func mouseMoved(with event: NSEvent) {
+        guard canActivate else { return }
+        removePostScrollArea()
+        for item in detectors {
+            if let v = item.view, v.tryActivateFromCurrentMouse() {
+                break
+            }
+        }
+    }
+
+    @objc private func willStartLiveScroll(_ note: Notification) {
+        isLiveScrolling = true
+        clearActive()
+        armPostScrollPick()
+    }
+
+    @objc private func didEndLiveScroll(_ note: Notification) {
+        isLiveScrolling = false
+        scrollCooldownUntil = CFAbsoluteTimeGetCurrent() + 0.10
+        armPostScrollPick()
+    }
+
+    @objc private func clipBoundsChanged(_ note: Notification) {
+        if current != nil {
+            clearActive()
+        }
+        if !isLiveScrolling {
+            scrollCooldownUntil = CFAbsoluteTimeGetCurrent() + 0.10
+        }
+        armPostScrollPick()
+    }
+
+    @objc private func popoverWillCloseNotification(_ note: Notification) {
+        if let popWin = (note.object as? NSPopover)?.contentViewController?.view.window,
+           let myWin = observedClip?.window,
+           popWin !== myWin {
+            return
+        }
+        reset()
+    }
+
+    func noteWheelScroll() {
+        if current != nil {
+            clearActive()
+        }
+        if !isLiveScrolling {
+            scrollCooldownUntil = CFAbsoluteTimeGetCurrent() + 0.10
+        }
+        armPostScrollPick()
+    }
+
+    func revalidateCurrent() {
+        guard let activeName = current?.name else { return }
+        for item in detectors {
+            if let v = item.view, v.skillName == activeName {
+                _ = v.tryActivateFromCurrentMouse()
+                return
+            }
+        }
+        current = nil
+    }
+
+    func activate(skill: String, frame: CGRect) {
+        let next = HoveredSkill(name: skill, frame: frame)
+        if current != next {
+            current = next
+        }
+    }
+
+    func deactivate(skill: String) {
+        if current?.name == skill {
+            current = nil
+        }
+    }
+
+    func reset() {
+        isLiveScrolling = false
+        scrollCooldownUntil = 0
+        removePostScrollArea()
+        clearActive()
+    }
+}
+
+@MainActor final class HoverTrackingView: NSView {
+    var skillName: String = ""
+    weak var hover: HoverState?
+    private var area: NSTrackingArea?
+    private var active = false
+
+    func clearActiveFlag() {
         active = false
-        onHover?(nil)
-    }
-
-    func simulateHoverForTest() {
-        active = true
-    }
-
-    func revalidateHover() {
-        updateHoverFromMouse()
     }
 
     private func panelRootView(in win: NSWindow) -> NSView? {
@@ -260,50 +398,57 @@ struct HoveredSkill: Equatable {
         return cur
     }
 
-    private func updateHoverFromMouse() {
-        attachScrollObserver()
-        guard let win = window, win.isVisible, !isHiddenOrHasHiddenAncestor,
+    @discardableResult
+    func tryActivateFromCurrentMouse() -> Bool {
+        guard !skillName.isEmpty,
+              let hover, hover.canActivate,
+              let win = window, win.isVisible, !isHiddenOrHasHiddenAncestor,
               let rootView = panelRootView(in: win) else {
-            clearHover()
-            return
+            if active {
+                active = false
+                hover?.deactivate(skill: skillName)
+            }
+            return false
         }
         let vis = visibleRect
         guard !vis.isEmpty else {
-            clearHover()
-            return
+            if active {
+                active = false
+                hover.deactivate(skill: skillName)
+            }
+            return false
         }
         let pt = convert(win.mouseLocationOutsideOfEventStream, from: nil)
         guard vis.contains(pt) else {
-            clearHover()
-            return
+            if active {
+                active = false
+                hover.deactivate(skill: skillName)
+            }
+            return false
         }
         let r = convert(vis, to: rootView)
         let x = r.minX - rootView.bounds.minX
         let y = rootView.isFlipped ? (r.minY - rootView.bounds.minY) : (rootView.bounds.maxY - r.maxY)
         active = true
-        onHover?(CGRect(x: x, y: y, width: r.width, height: r.height))
-    }
-
-    @objc private func clipBoundsChanged(_ note: Notification) {
-        clearHover()
-    }
-
-    @objc private func popoverWillCloseNotification(_ note: Notification) {
-        clearHover()
+        hover.activate(skill: skillName, frame: CGRect(x: x, y: y, width: r.width, height: r.height))
+        return true
     }
 
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
-        attachScrollObserver()
+        if window != nil {
+            hover?.attachScrollIfNeeded(from: self)
+        }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {
-            detachScrollObserver()
-            clearHover()
+            active = false
+            hover?.deactivate(skill: skillName)
+            hover?.unregister(self)
         } else {
-            attachScrollObserver()
+            hover?.attachScrollIfNeeded(from: self)
         }
     }
 
@@ -312,7 +457,7 @@ struct HoveredSkill: Equatable {
         if let area { removeTrackingArea(area) }
         let next = NSTrackingArea(
             rect: .zero,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -321,38 +466,112 @@ struct HoveredSkill: Equatable {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        updateHoverFromMouse()
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        updateHoverFromMouse()
+        _ = tryActivateFromCurrentMouse()
     }
 
     override func mouseExited(with event: NSEvent) {
-        clearHover()
+        guard active else { return }
+        active = false
+        hover?.deactivate(skill: skillName)
     }
 
     override func scrollWheel(with event: NSEvent) {
-        clearHover()
+        hover?.noteWheelScroll()
         super.scrollWheel(with: event)
     }
 }
 
 struct HoverDetector: NSViewRepresentable {
-    let onHover: (CGRect?) -> Void
+    let name: String
+    let hover: HoverState
     func makeNSView(context: Context) -> HoverTrackingView {
         let view = HoverTrackingView()
-        view.onHover = onHover
+        view.skillName = name
+        view.hover = hover
+        hover.register(view)
         return view
     }
     func updateNSView(_ nsView: HoverTrackingView, context: Context) {
-        nsView.onHover = onHover
-        nsView.attachScrollObserver()
-        if nsView.isActiveHover {
-            DispatchQueue.main.async {
-                nsView.revalidateHover()
+        nsView.skillName = name
+        nsView.hover = hover
+        hover.attachScrollIfNeeded(from: nsView)
+    }
+}
+
+struct SkillRowHighlight: View {
+    @ObservedObject var hover: HoverState
+    let name: String
+    var body: some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(hover.current?.name == name ? Color.primary.opacity(0.08) : Color.clear)
+            .transaction { $0.animation = nil }
+    }
+}
+
+struct SkillHoverOverlay: View {
+    @ObservedObject var hover: HoverState
+    let skillClients: [String: [String: Metrics]]
+    var body: some View {
+        GeometryReader { panelGeo in
+            if let hovered = hover.current {
+                let card = skillCard(hovered.name)
+                if hovered.frame.midY < panelGeo.size.height * 0.58 {
+                    card
+                        .offset(x: 18, y: max(8, hovered.frame.maxY + 4))
+                } else {
+                    VStack {
+                        Spacer(minLength: 0)
+                        card
+                    }
+                    .frame(width: 369, height: max(40, hovered.frame.minY - 4), alignment: .bottomLeading)
+                    .offset(x: 18, y: 0)
+                }
             }
         }
+        .transaction { $0.animation = nil }
+        .allowsHitTesting(false)
+    }
+    private func skillCard(_ skill: String) -> some View {
+        let clients = skillClients[skill] ?? [:]
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("\(skill) · by harness").font(.caption.weight(.semibold))
+                Spacer()
+                if !clients.isEmpty {
+                    Text("Saved tokens · %").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            if clients.isEmpty {
+                Text("No samples in this window").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(clients.keys.sorted(), id: \.self) { client in
+                    if let c = clients[client] {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(client).font(.caption.weight(.medium))
+                            Text("\(c.samples) \(c.samples == 1 ? "sample" : "samples")")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("\(c.saved.formatted()) · \(c.percent)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(c.saved < 0 ? Color.orange : Color.primary)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .frame(width: 369, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color(nsColor: .windowBackgroundColor))
+                .shadow(color: .black.opacity(0.18), radius: 5, x: 0, y: 2)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
+        )
     }
 }
 
@@ -395,68 +614,15 @@ struct Panel: View {
                             .padding(.vertical, 3)
                             .padding(.horizontal, 6)
                             .padding(.horizontal, -6)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(data.hoveredSkill?.name == name ? Color.primary.opacity(0.08) : Color.clear)
-                            )
+                            .background(SkillRowHighlight(hover: data.hover, name: name))
                             .contentShape(Rectangle())
-                            .background(
-                                HoverDetector { rect in
-                                    let next = rect.map { HoveredSkill(name: name, frame: $0) }
-                                    if let next {
-                                        if data.hoveredSkill != next {
-                                            data.hoveredSkill = next
-                                        }
-                                    } else if data.hoveredSkill?.name == name {
-                                        data.hoveredSkill = nil
-                                    }
-                                }
-                            )
+                            .background(HoverDetector(name: name, hover: data.hover))
                     } else {
                         row.help(s.skillClients[name] == nil ? name : s.breakdown(name))
                     }
                 }
             }
         }
-    }
-    func skillCard(_ skill: String) -> some View {
-        let clients = s.skillClients[skill] ?? [:]
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("\(skill) · by harness").font(.caption.weight(.semibold))
-                Spacer()
-                if !clients.isEmpty {
-                    Text("Saved tokens · %").font(.caption2).foregroundStyle(.secondary)
-                }
-            }
-            Divider()
-            if clients.isEmpty {
-                Text("No samples in this window").font(.caption).foregroundStyle(.secondary)
-            } else {
-                ForEach(clients.keys.sorted(), id: \.self) { client in
-                    if let c = clients[client] {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(client).font(.caption.weight(.medium))
-                            Text("\(c.samples) \(c.samples == 1 ? "sample" : "samples")")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text("\(c.saved.formatted()) · \(c.percent)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(c.saved < 0 ? Color.orange : Color.primary)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(10)
-        .frame(width: 369, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 4)
     }
     var body:some View {
         VStack(alignment:.leading,spacing:14) {
@@ -533,24 +699,9 @@ struct Panel: View {
                 Button("Quit"){NSApp.terminate(nil)}
             }.buttonStyle(.borderless)
         }.padding(18).frame(width:405)
-        .onDisappear { data.hoveredSkill = nil }
+        .onDisappear { data.hover.reset() }
         .overlay(alignment: .topLeading) {
-            GeometryReader { panelGeo in
-                if let hovered = data.hoveredSkill {
-                    if hovered.frame.midY < panelGeo.size.height * 0.58 {
-                        skillCard(hovered.name)
-                            .offset(x: 18, y: max(8, hovered.frame.maxY + 4))
-                    } else {
-                        VStack {
-                            Spacer(minLength: 0)
-                            skillCard(hovered.name)
-                        }
-                        .frame(width: 369, height: max(40, hovered.frame.minY - 4), alignment: .bottomLeading)
-                        .offset(x: 18, y: 0)
-                    }
-                }
-            }
-            .allowsHitTesting(false)
+            SkillHoverOverlay(hover: data.hover, skillClients: s.skillClients)
         }
     }
 }
@@ -583,16 +734,22 @@ struct Panel: View {
                 let size = popup.contentSize
                 print("Panel",size.width,size.height,"visible",popup.isShown,button.title,button.bounds.width)
                 let probe = HoverTrackingView(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+                let testHover = HoverState()
+                probe.skillName = "PR Kit"
+                probe.hover = testHover
                 probe.updateTrackingAreas()
-                let hasAlways = probe.trackingAreas.contains { $0.options.contains(.activeAlways) }
+                let hasAlways = probe.trackingAreas.contains {
+                    $0.options.contains(.activeAlways) && !$0.options.contains(.mouseMoved)
+                }
                 let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 80))
                 let doc = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 240))
                 scroll.documentView = doc
                 doc.addSubview(probe)
-                var clearedOnScroll = false
-                probe.onHover = { if $0 == nil { clearedOnScroll = true } }
-                probe.simulateHoverForTest()
+                testHover.attachScrollIfNeeded(from: probe)
+                testHover.activate(skill: "PR Kit", frame: NSRect(x: 18, y: 340, width: 369, height: 36))
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: 40))
+                let clearedOnScroll = (testHover.current == nil) && !testHover.canActivate
+                testHover.reset()
                 @MainActor func findDetectors(_ root: NSView) -> [HoverTrackingView] {
                     var out: [HoverTrackingView] = []
                     if let h = root as? HoverTrackingView { out.append(h) }
@@ -600,11 +757,11 @@ struct Panel: View {
                     return out
                 }
                 let liveDetectors = popup.contentViewController.map { findDetectors($0.view) } ?? []
-                let liveAttached = !liveDetectors.isEmpty && liveDetectors.allSatisfy { $0.hasScrollObserver }
+                let liveAttached = liveDetectors.count == 4 && data.hover.hasScrollObserver
                 let shownBeforeClose = popup.isShown
-                data.hoveredSkill = HoveredSkill(name: "PR Kit", frame: NSRect(x: 18, y: 340, width: 369, height: 36))
+                data.hover.activate(skill: "PR Kit", frame: NSRect(x: 18, y: 340, width: 369, height: 36))
                 toggle()
-                let clearedOnClose = data.hoveredSkill == nil
+                let clearedOnClose = data.hover.current == nil
                 let valid = shownBeforeClose && !popup.isShown && size.width >= 380 && size.height >= 400 && hasAlways && clearedOnScroll && liveAttached && clearedOnClose
                 print("HoverCheck", hasAlways, clearedOnScroll, liveDetectors.count, liveAttached, clearedOnClose)
                 exit(valid ? 0 : 1)
@@ -613,10 +770,10 @@ struct Panel: View {
         }
     }
     func popoverWillClose(_ notification: Notification) {
-        data.hoveredSkill = nil
+        data.hover.reset()
     }
     @objc func toggle(){
-        data.hoveredSkill = nil
+        data.hover.reset()
         if popup.isShown {popup.performClose(nil);return}
         data.refresh()
         let button=data.status.button!
