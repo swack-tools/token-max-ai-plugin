@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read one fingerprint-verified local tool output, bounded and explicitly untrusted."""
+"""Read one fingerprint-verified local tool output that is bounded and explicitly untrusted."""
 import argparse
 import json
 from pathlib import Path

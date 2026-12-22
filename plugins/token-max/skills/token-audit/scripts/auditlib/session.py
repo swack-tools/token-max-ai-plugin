@@ -29,7 +29,7 @@ def session_metadata(path):
 
 
 def select_session(log_root, project):
-    """Latest modified matching cwd; never fall back to an unrelated project."""
+    """Most recently modified log matching the working directory; never fall back to an unrelated project."""
     candidates = []
     project = project.resolve()
     for path in log_root.glob('**/*.jsonl'):

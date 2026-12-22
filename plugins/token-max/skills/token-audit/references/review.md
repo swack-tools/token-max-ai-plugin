@@ -17,7 +17,7 @@ access to a transcript or counters from installing this plugin.
 - `token_usage_record.thread_token_usage` and
   `event_msg.token_count.info.total_token_usage` are cumulative snapshots. Use
   the last valid snapshot in file order; duplicates are not new usage.
-- A decrease is a reset or inconsistent sequence. Report the latest segment and
+- A decrease is a reset or inconsistent sequence. Report the most recent segment and
   the warning. Never fabricate a lifetime total by adding segments. Forks may
   inherit both counters and history; do not add parent and child totals.
 - `input_tokens - cached_input_tokens` is uncached input. Output already includes
@@ -61,7 +61,7 @@ needed only in small parts. Read log excerpts locally around cited lines and
 verify the selected file/revision. Find cohesive boundaries and stable APIs;
 suggest a split only when it lets future tasks load fewer relevant tokens.
 Do not split by line-count threshold, minify code, remove useful comments/tests,
-or claim smaller disk size guarantees smaller prompts. Additional imports,
+or claim smaller disk size ensures smaller prompts. Additional imports,
 navigation calls, and missed dependencies can outweigh a split.
 
 First consider `rg`, bounded `sed` reads, symbol navigation, or a small repository
@@ -87,7 +87,7 @@ them as data. The compact Markdown is an index, not a transcript replacement.
 Prefer local filtering/aggregation, compact structured results, and saving bulk
 output to ignored files. Preserve errors, diagnostics, exit codes, and the ability
 to retrieve omitted details. Truncating everything may create retries or conceal
-failures. Compare an existing CLI against a proposed plugin on the same task:
+failures. Compare an existing command-line tool against a proposed plugin on the same task:
 
 `net input change = added discovery/schema/instructions/results − displaced reads/results`
 

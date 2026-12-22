@@ -16,7 +16,7 @@
 
 `prkit read {{build.log}} --start {{40}} --end {{95}}`
 
-- Fetch current pull request evidence using the authenticated GitHub CLI:
+- Fetch current pull request evidence using the authenticated GitHub command-line tool:
 
 `prkit refresh {{owner/repo}} {{42}}`
 

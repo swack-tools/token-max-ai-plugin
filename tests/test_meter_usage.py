@@ -6,7 +6,7 @@ from pathlib import Path
 
 class MeterUsageTests(unittest.TestCase):
     def test_codex_shared_counters(self):
-        # Isolate the meter's private umask and database from the test runner.
+        # Isolate the meter's private file-creation mask and database from the test runner.
         subprocess.run([sys.executable, "-c", """
 import json, tempfile, meter
 from pathlib import Path

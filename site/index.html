@@ -1,18 +1,18 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Max — Documentation</title>
+<title>Token Max—Documentation</title>
 <meta name="description" content="Audit token use, scope code reads, coordinate GitHub PRs across sessions, and monitor local usage silently on macOS.">
 <meta name="theme-color" content="#f6f5f1">
-<meta property="og:title" content="Token Max — Evidence before optimization">
-<meta property="og:description" content="Eight skills, PR Kit CLI, and an optional silent macOS menu bar app for Claude, Codex, and Antigravity.">
+<meta property="og:title" content="Token Max—Evidence before optimization">
+<meta property="og:description" content="Eight skills, PR Kit command-line tool, and an optional silent macOS menu bar app for Claude, Codex, and Antigravity.">
 <meta property="og:type" content="website"><meta property="og:url" content="https://token-max.swacktech.com/">
 <link rel="canonical" href="https://token-max.swacktech.com/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css">
 <script src="site.js" defer></script>
 </head><body>
 <a class="skip-link" href="#main">Skip to documentation</a>
-<header class="masthead"><a class="brand" href="#overview" aria-label="Token Max home"><span class="mark" aria-hidden="true">t−</span>token max<small>/ docs</small></a><a class="repository" href="https://github.com/swack-tools/token-max-ai-plugin">View on GitHub ↗</a></header>
+<header class="masthead"><a class="brand" href="#overview" aria-label="Token Max home"><span class="mark" aria-hidden="true">t−</span>Token Max<small>/ docs</small></a><a class="repository" href="https://github.com/swack-tools/token-max-ai-plugin">View on GitHub ↗</a></header>
 <div class="layout"><aside class="sidebar"><nav aria-label="Documentation"><p class="nav-label">The guide</p><a href="#overview">Overview</a>
 <a href="#install-and-run">01 Install</a>
 <a href="#menubar">02 Menu bar app</a>
@@ -31,14 +31,14 @@
 <a href="#development-and-removal">Maintenance &amp; removal</a>
 <a href="#troubleshooting">Troubleshooting</a>
 <a href="#hosting">12 Pages &amp; releases</a></nav><div class="sidebar-note"><span class="status-dot" aria-hidden="true"></span>Token Max 0.6.0<br>No hooks · No notifications</div></aside>
-<main id="main"><section class="intro" id="overview"><p class="eyebrow">TOKEN AUDIT · TOKEN FOCUS · PR KIT · MENU BAR APP</p><h1>Evidence before<br><em>optimization.</em></h1><p class="lede">Use fewer tokens in Claude, Codex, and Antigravity.<br>Keep your tools private, silent, and easy to verify.</p>
-<p>Token Max bundles <strong>eight skills</strong>, the local <code>prkit</code> CLI, and an optional silent macOS menu bar viewer. It checks instruction bloat, repeated reads, oversized logs, and cache drops without installing runtime hooks or sending notification banners.</p>
+<main id="main"><section class="intro" id="overview"><p class="eyebrow">Token Audit · Token Focus · PR Kit · Menu Bar App</p><h1>Evidence before<br><em>optimization</em></h1><p class="lede">Use fewer tokens in Claude, Codex, and Antigravity.<br>Keep your tools private, silent, and easy to verify.</p>
+<p>Token Max bundles <strong>eight skills</strong>, the local <code>prkit</code> command-line tool, and an optional silent macOS menu bar viewer. It checks instruction bloat, repeated reads, oversized logs, and cache drops without installing runtime hooks or sending notification banners.</p>
 <div class="quick-links"><a class="button-link" href="#install-and-run">Install Token Max</a><a class="button-link secondary" href="#menubar">See menu bar app</a><a class="button-link secondary" href="review.html">Read benchmarks ↗</a></div>
-<figure class="visual-card"><img src="assets/how-token-max-works.svg" alt="Overview of the four Token Max tools: Token Audit, Token Focus, PR Kit, and the optional macOS Menu Bar App"><figcaption>Start with the chat-only audit. Add local CLIs or the silent macOS menu bar app only when you want them.</figcaption></figure>
+<figure class="visual-card"><img src="assets/how-token-max-works.svg" alt="Overview of the four Token Max tools: Token Audit, Token Focus, PR Kit, and the optional macOS Menu Bar App"><figcaption>Start with the chat-only audit. Add local command-line tools or the silent macOS menu bar app only when you want them.</figcaption></figure>
 <div class="benefit-grid"><div class="benefit-card"><h3>Audit before editing</h3><p>Get up to five prioritized findings in chat with copyable fix prompts. Nothing changes until you decide.</p></div><div class="benefit-card"><h3>Read smaller slices</h3><p>Rank search hits by file and return bounded numbered excerpts from source files and CI logs.</p></div><div class="benefit-card"><h3>Share PR state</h3><p>Run one watcher and one merge turn across parallel Claude, Codex, and Antigravity sessions.</p></div><div class="benefit-card"><h3>Measure silently</h3><p>Inspect tool-output reductions, cache hit rates, and cache drops from an offline SQLite database.</p></div></div>
 <figure class="visual-card"><img src="assets/before-after-context.svg" alt="Illustrative fake context comparison for acme/orbit-api PR #42"><figcaption><strong>Fake scenario:</strong> debugging a failing CI log in <code>acme/orbit-api</code> PR #42. Real savings depend on how often one page or excerpt is enough. See <a href="review.html#session-replay">the paging replay</a>.</figcaption></figure>
 <div class="principles"><div><span class="tag measured">Measured</span><p>What the log or file actually records.</p></div><div><span class="tag estimated">Estimated</span><p>A calculation with explicit assumptions.</p></div><div><span class="tag hypothesis">Hypothesis</span><p>A proposed change that needs a test.</p></div></div></section>
-<section id="install-and-run"><h2><span class="section-number">01</span>Install in your app</h2>
+<section id="install-and-run"><h2><span class="section-number">01.</span> Install in your app</h2>
 <p>The default audit needs no terminal, Python setup, or API key. This repository supplies a custom marketplace, not an official-directory listing.</p>
 <div class="install-cards">
 <div class="install-card"><h3>Claude Desktop</h3><ol><li>Open <strong>Customize → Plugins → Add → Add marketplace</strong>.</li><li>Enter <code>swack-tools/token-max-ai-plugin</code>.</li><li>Install <strong>token-max</strong>, or <a href="token-max.zip">upload the plugin ZIP</a>.</li></ol></div>
@@ -57,13 +57,13 @@
 </ol>
 <pre><code>$token-audit Review this session and project. Rank the best token improvements.</code></pre>
 <p>Marketplace setup is a desktop <strong>Settings</strong> flow. Chat-side plugin tools might not expose registration or installation.</p>
-<p><strong>Codex CLI (optional):</strong> register the Git-backed marketplace separately:</p>
+<p><strong>Codex command-line tool (optional):</strong> register the Git-backed marketplace separately:</p>
 <pre><code>codex plugin marketplace add https://github.com/swack-tools/token-max-ai-plugin.git --ref main</code></pre>
 <h3>Antigravity (macOS or Linux)</h3>
 <p>From a stable checkout, link all eight skills into <code>~/.gemini/config/skills</code> and restart Antigravity:</p>
 <pre><code>python3 plugins/token-max/antigravity.py</code></pre>
 <p>Existing unrelated skills are preserved. Run the same command with <code>--remove</code> before moving the checkout.</p>
-<h3>PR Kit CLI (<code>prkit</code>)</h3>
+<h3>PR Kit command-line tool (<code>prkit</code>)</h3>
 <p>Requires Python 3.10+ on macOS or Linux. Run from a stable checkout (or from an extracted release archive):</p>
 <pre><code>python3 plugins/token-max/install_prkit.py
 export PATH="$HOME/.local/bin:$PATH"
@@ -79,21 +79,21 @@ python3 meter/setup_meter.py start
 <p><code>prepare</code> copies the meter to <code>~/.local/share/token-max-meter</code>, installs <code>tiktoken 0.14.0</code> and <code>o200k_base</code> once, builds <code>~/Applications/Token Max.app</code>, and creates <code>tm-focus</code>, <code>tm-prkit</code>, and <code>token-meter</code> in <code>~/.local/bin</code>. <code>start</code> enables two silent per-user login agents. Run <code>python3 meter/setup_meter.py stop</code> to remove the login agents.</p>
 <p>Official references: <a href="https://developers.openai.com/plugins/build/plugins">OpenAI plugins and marketplaces</a>, <a href="https://code.claude.com/docs/en/plugin-marketplaces">Claude Code marketplaces</a>, and <a href="https://support.claude.com/en/articles/13837440-use-plugins-in-claude">Claude Desktop plugin installation</a>.</p>
 </section>
-<section id="menubar"><h2><span class="section-number">02</span>macOS menu bar app &amp; silent meter</h2>
+<section id="menubar"><h2><span class="section-number">02.</span> macOS menu bar app &amp; silent meter</h2>
 <p>The optional menu bar app gives you a quick offline check of token usage, cache drops, and compact tool output across Claude, Codex, and Antigravity. No notification permissions or banners are used. <strong>All screenshots below use fake sample data.</strong></p>
 <div class="screenshot-grid">
 <figure class="visual-card"><img src="assets/menubar-strip.png" alt="Token Max menu bar strip showing ≈12.2% and tooltip with fake sample data"><figcaption>The compact menu bar title defaults to the last 24 hours and updates with your selected period. Hover for the tool-output summary; click to open the full breakdown.</figcaption></figure>
-<figure class="visual-card screenshot-dropdown"><img src="assets/menubar-dropdown.png" alt="Token Max dropdown popover showing fake 24h metrics across Claude, Codex, and Antigravity"><figcaption>Switch between <strong>1h</strong>, <strong>24h</strong>, and <strong>All</strong> to update both the menu bar and popover. Data is read with SQLite <code>PRAGMA query_only=ON</code>.</figcaption></figure>
+<figure class="visual-card screenshot-dropdown"><img src="assets/menubar-dropdown.png" alt="Token Max dropdown popover showing fake 24-hour metrics across Claude, Codex, and Antigravity"><figcaption>Switch between <strong><code>1h</code></strong>, <strong><code>24h</code></strong>, and <strong><code>All</code></strong> to update both the menu bar and popover. Data is read with SQLite <code>PRAGMA query_only=ON</code>.</figcaption></figure>
 <figure class="visual-card screenshot-dropdown"><img src="assets/menubar-skill-hover.png" alt="Token Max By skill hover card showing per-harness PR Kit savings with fake sample data"><figcaption>Hover over any <strong>By skill</strong> row to pop out a per-harness breakdown card while the popover runs in the background; scrolling immediately dismisses it.</figcaption></figure>
 </div>
 <h3>How the numbers work</h3>
 <div class="table-scroll"><table><thead><tr><th>Metric</th><th>Formula</th><th>What it means</th></tr></thead><tbody>
-<tr><td><strong>Tool output %</strong></td><td><code>100 × (full − emitted) / full</code></td><td>Measures how much smaller compact CLI output was than its full baseline using offline <code>o200k_base</code> tokens.</td></tr>
+<tr><td><strong>Tool output %</strong></td><td><code>100 × (full − emitted) / full</code></td><td>Measures how much smaller compact command-line output was than its full baseline using offline <code>o200k_base</code> tokens.</td></tr>
 <tr><td><strong>All sessions · savings</strong></td><td><code>100 × D / (fresh + output + D)</code></td><td>Compares <code>1×</code> avoided tool output (<code>D</code>) against <code>1×</code> fresh input plus output, excluding repeated cached prompt replays.</td></tr>
 <tr><td><strong>Cache drop</strong></td><td><code>input ≥ 20k</code> and <code>cache = 0</code></td><td>Flags a request with zero cache reads immediately after a cached hit in the same log, noting model switches or idle gaps ≥15 min.</td></tr>
 <tr><td><strong>Large request</strong></td><td><code>input ≥ 100k</code></td><td>Reminds you to batch lookups and hand off at a safe task boundary when context grows large.</td></tr>
 </tbody></table></div>
-<p><strong>Important limits:</strong> These numbers do not prove billing savings or account for downstream context reuse. A dash (<code>—</code>) means no denominator is available in that window. A warning triangle means the last collector scan was more than 3 minutes ago.</p>
+<p><strong>Important limits.</strong> These numbers do not prove billing savings or account for downstream context reuse. A dash (<code>—</code>) means no denominator is available in that window. A warning triangle means the last collector scan was more than 3 minutes ago.</p>
 <h3>Terminal meter commands</h3>
 <pre><code>token-meter                # last 15 minutes
 token-meter --minutes 60   # last hour
@@ -101,7 +101,7 @@ token-meter --all          # all tracked history
 tm-prkit read build.log --match 'ERROR:'</code></pre>
 <p>The background collector runs once per minute while logged in and stores only counters, timestamps, labels, and hashed identifiers in <code>counts.db</code>. Prompts, filenames, commands, helper text, and tool bodies are never stored. The collector also measures bounded file reads (including multi-range <code>sed -n</code> slices and local Codex JS <code>tools.exec_command</code> / <code>store()</code> worktree wrappers, while excluding remote <code>ssh</code>/container helpers and conditional branches), scoped file searches, quiet-monitor logs, capped tool outputs, and unwrapped PR Kit calls from local session logs.</p>
 </section>
-<section id="token-focus"><h2><span class="section-number">03</span>Token Focus (<code>tm-focus</code>)</h2>
+<section id="token-focus"><h2><span class="section-number">03.</span> Token Focus (<code>tm-focus</code>)</h2>
 <p><code>token-focus</code> keeps repository exploration small. Use literal search to rank files first, then read only the lines around the match. All examples below use a fake repository.</p>
 <pre><code>tm-focus search 'dispatch_job' src
 tm-focus read src/router.py --match 'def dispatch_job' --radius 12
@@ -122,14 +122,14 @@ tm-focus status</code></pre>
 <li><strong>Checkpoint before big model switches:</strong> save a concise handoff around <code>150k–200k</code> context tokens in multi-model workflows (Plan ↔ Execute) so model switches do not resend <code>350k+</code> uncached tokens.</li>
 </ul>
 </section>
-<section id="pr-kit"><h2><span class="section-number">04</span>PR Kit: one PR, one observer</h2>
-<p>PR Kit adds six workflow skills and the <code>prkit</code> CLI. Keep implementation, testing, and review parallel. Let one session watch CI while others read the same local snapshot.</p>
+<section id="pr-kit"><h2><span class="section-number">04.</span> PR Kit: one PR, one observer</h2>
+<p>PR Kit adds six workflow skills and the <code>prkit</code> command-line tool. Keep implementation, testing, and review parallel. Let one session watch CI while others read the same local snapshot.</p>
 <figure class="visual-card"><img src="assets/multi-session-pr-flow.svg" alt="Three parallel sessions sharing local PR Kit state for fake acme/orbit-api PR #42"><figcaption><strong>Fake scenario:</strong> <code>dev-alpha</code> owns PR #42 in <code>acme/orbit-api</code> and runs the single watcher. Other sessions reuse cached snapshots from <code>~/.local/state/prkit</code>.</figcaption></figure>
 <h3>Six workflow skills</h3>
 <div class="table-scroll"><table><thead><tr><th>Skill</th><th>What it does</th></tr></thead><tbody>
 <tr><td><code>compact-read</code></td><td>Pages a saved log with numbered lines, a byte cursor, and a reusable <code>@hash</code> handle.</td></tr>
 <tr><td><code>pr-state</code></td><td>Shares the observed head, base, checks, threads, owner, and repository board.</td></tr>
-<tr><td><code>pr-watch</code></td><td>Runs one polling observer per PR (5–60s backoff) and exits only on change or timeout.</td></tr>
+<tr><td><code>pr-watch</code></td><td>Runs one polling observer per PR (5 to 60 seconds backoff) and exits only on change or timeout.</td></tr>
 <tr><td><code>review-delta</code></td><td>Separates current-head reviews from older signals and reserves manual review requests.</td></tr>
 <tr><td><code>session-handoff</code></td><td>Records a private checkpoint or ownership transfer tied to the observed snapshot version.</td></tr>
 <tr><td><code>merge-coordinator</code></td><td>Takes one short local integration turn per repository and target branch after checks pass.</td></tr>
@@ -146,9 +146,9 @@ prkit watch acme/orbit-api 42 --actor dev-alpha --version FULL_VERSION --seconds
 <pre><code>Use token-focus for scoped lookups, compact-read for long logs, and pr-state for PRs.
 Reuse one pr-watch observer. Check review-delta before requesting review.
 Use session-handoff for transfers and merge-coordinator for authorized integration.</code></pre>
-<p>GitHub queries use your authenticated <code>gh</code> CLI and are <strong>read-only</strong>. Cooperating sessions must share one machine (<code>~/.local/state/prkit</code>, mode <code>0700</code>, or <code>PRKIT_HOME</code>). Local reservations and turns cannot lock a remote branch or grant merge approval. Avoid sensitive files because excerpts stay on disk until removed.</p>
+<p>GitHub queries use your authenticated <code>gh</code> command-line tool and are <strong>read-only</strong>. Cooperating sessions must share one machine (<code>~/.local/state/prkit</code>, mode <code>0700</code>, or <code>PRKIT_HOME</code>). Local reservations and turns cannot lock a remote branch or grant merge approval. Avoid sensitive files because excerpts stay on disk until removed.</p>
 </section>
-<section id="what-you-get"><h2><span class="section-number">05</span>Your audit report stays in chat</h2>
+<section id="what-you-get"><h2><span class="section-number">05.</span> Your audit report stays in chat</h2>
 <p><code>token-audit</code> reviews your visible session and accessible project, then returns up to five prioritized findings with references, evidence labels, tradeoffs, quality checks, a copyable fix prompt per actionable finding, and one next experiment. Ask to save the report if you want <code>.token-audit/AUDIT.md</code>.</p>
 <p>No source, instruction, configuration, dependency, or plugin files are modified. There are no automatic hooks or background audits. The report-only rule is agent guidance, not an OS sandbox.</p>
 <div class="table-scroll"><table><thead><tr><th>Available access</th><th>What the audit can establish</th></tr></thead><tbody>
@@ -158,7 +158,7 @@ Use session-handoff for transfers and merge-coordinator for authorized integrati
 <tr><td>Optional Codex log collector</td><td>Deterministic Codex log metadata when explicitly requested and Python 3.10+ is available.</td></tr>
 </tbody></table></div>
 </section>
-<section id="run-only-the-local-collector"><h2><span class="section-number">06</span>Ask for the review you need</h2>
+<section id="run-only-the-local-collector"><h2><span class="section-number">06.</span> Ask for the review you need</h2>
 <pre><code>Review this session for repeated reads and verbose tool results.
 Review the attached AGENTS.md without changing it.
 Check whether a navigation plugin would replace repeated source reads.
@@ -166,13 +166,13 @@ Show recorded usage if it is available; do not guess missing totals.
 Save this audit report in the project.</code></pre>
 <p>Use these requests with <code>$token-audit</code> in Codex, <code>/token-max:token-audit</code> in Claude, or by asking for <code>token-audit</code> in Antigravity.</p>
 <h3>Optional Codex log collector</h3>
-<p>For quantitative Codex metadata, ask: <em>Use the internal collector to measure this project's matching Codex session.</em> When Python 3.10+ and Git or ripgrep are available, the agent runs the bundled helper internally and writes compact <code>evidence.md</code> and structured <code>evidence.json</code> under <code>.token-audit/</code>. Exact text token counts require an installed tokenizer; missing counters stay unknown.</p>
+<p>For quantitative Codex metadata, ask to <em>use the internal collector to measure this project's matching Codex session</em>. When Python 3.10+ and Git or ripgrep are available, the agent runs the bundled helper internally and writes compact <code>evidence.md</code> and structured <code>evidence.json</code> under <code>.token-audit/</code>. Exact text token counts require an installed tokenizer; missing counters stay unknown.</p>
 </section>
 <section id="report-modes"><h2>Selective reading, recoverable evidence</h2>
 <p>The native audit searches first and reads relevant ranges. It checks failures and acceptance results independently of output size. In optional collector mode, compact summaries keep diagnostic references and metadata while original local logs stay available for bounded, fingerprint-checked retrieval.</p>
 <p>The <a href="review.html#benchmark">synthetic collector benchmark</a> measures the optional collector's output size, not the default chat review or whole-task billing.</p>
 </section>
-<section id="fix-prompts"><h2><span class="section-number">07</span>From findings to copyable fix prompts</h2>
+<section id="fix-prompts"><h2><span class="section-number">07.</span> From findings to copyable fix prompts</h2>
 <p>Each actionable finding includes a short copyable prompt by default. Ask for one combined prompt to cover all findings without repeating shared rules.</p>
 <pre><code>$token-audit Review this project and include a fix prompt for each actionable finding.
 /token-max:token-audit Review this project and give me one combined fix prompt.</code></pre>
@@ -197,7 +197,7 @@ Validate both proposals on small and verbose tasks before claiming savings.
 Record total usage when available; otherwise report usage as unknown.</code></pre>
 <p><strong>Generating a prompt does not execute it.</strong> Copy it into a separate request when ready. Secrets and private log bodies are excluded.</p>
 </section>
-<section id="what-counts-as-evidence"><h2><span class="section-number">08</span>What counts as evidence?</h2>
+<section id="what-counts-as-evidence"><h2><span class="section-number">08.</span> What counts as evidence?</h2>
 <ul>
 <li><strong>Measured:</strong> provider-reported input/output/cache counters, file bytes, Python AST spans, call fingerprints, and local text counts with a named encoding. Duplicate cumulative snapshots are never added together.</li>
 <li><strong>Estimated:</strong> an explicit calculation, such as before/after text token differences for an instruction edit or the menu bar app's session estimate.</li>
@@ -205,7 +205,7 @@ Record total usage when available; otherwise report usage as unknown.</code></pr
 </ul>
 <p>Cached input is already included in input; reasoning is already included in output. Neither is added twice.</p>
 </section>
-<section id="validate-a-proposed-reduction"><h2><span class="section-number">09</span>Validate a proposed reduction</h2>
+<section id="validate-a-proposed-reduction"><h2><span class="section-number">09.</span> Validate a proposed reduction</h2>
 <ol>
 <li>Save baseline evidence: task, revision, model, reasoning setting, tools, and checks.</li>
 <li>Change one thing and run the same task from the same starting state in a fresh session.</li>
@@ -220,9 +220,9 @@ Record total usage when available; otherwise report usage as unknown.</code></pr
 <h3>Establish what the log measures</h3>
 <ul>
 <li><code>token_usage_record.thread_token_usage</code> and <code>event_msg.token_count.info.total_token_usage</code> are cumulative snapshots. Use the last valid snapshot in file order; duplicates are not new usage.</li>
-<li>A decrease indicates a reset or inconsistent sequence. Report the latest segment with a warning; never add parent and child forks together.</li>
+<li>A decrease indicates a reset or inconsistent sequence. Report the most recent segment with a warning; never add parent and child forks together.</li>
 <li><code>input_tokens - cached_input_tokens</code> is uncached input. Output already includes reasoning.</li>
-<li>Without a named tokenizer, report bytes and lines — never <code>characters / 4</code> as fact.</li>
+<li>Without a named tokenizer, report bytes and lines—never <code>characters / 4</code> as fact.</li>
 </ul>
 <h3>Instructions, code, and tools</h3>
 <p>Inspect the active hierarchy (<code>AGENTS.md</code>, <code>AGENTS.override.md</code>, <code>CLAUDE.md</code>, or <code>GEMINI.md</code>). Keep build/test commands, invariants, and security rules. Move infrequent details into on-demand references.</p>
@@ -231,11 +231,11 @@ Record total usage when available; otherwise report usage as unknown.</code></pr
 <tr><td>High / medium / low</td><td><code>path:line</code> or <code>log:line</code></td><td>Specific action</td><td>Measured / estimated / hypothesis</td><td>Supported units, or unmeasured</td><td>Same-task quality check</td></tr>
 </tbody></table></div>
 </details></section>
-<section id="research-incorporated"><h2><span class="section-number">10</span>Research incorporated</h2>
+<section id="research-incorporated"><h2><span class="section-number">10.</span> Research incorporated</h2>
 <p>Token Max builds on <a href="https://aider.chat/docs/repomap.html" rel="nofollow">Aider's bounded repository-map idea</a>, <a href="https://www.anthropic.com/engineering/code-execution-with-mcp" rel="nofollow">Anthropic's local filtering and on-demand tool discovery</a>, and the <a href="https://arxiv.org/html/2602.11988v1" rel="nofollow">AGENTS.md evaluation</a>. <a href="https://github.com/swack-tools/Tokenoscope">Tokenoscope</a> informed the separation between text tokenization and provider usage. Published benchmark numbers are not reused as predicted savings.</p>
 <p>Read the <a href="https://github.com/swack-tools/token-max-ai-plugin/blob/main/plugins/token-max/skills/token-audit/references/sources.md">source ledger</a> and the <a href="review.html">implementation review</a> for full citations and caveats.</p>
 </section>
-<section id="privacy-and-scope"><h2><span class="section-number">11</span>Privacy and scope</h2>
+<section id="privacy-and-scope"><h2><span class="section-number">11.</span> Privacy and scope</h2>
 <ul>
 <li><strong>Chat-only audit:</strong> uses your app's own model and file access rules.</li>
 <li><strong>Local collector:</strong> writes sizes, counts, hashes, and line references under <code>.token-audit/</code> (gitignored). It never executes commands from transcripts.</li>
@@ -245,13 +245,15 @@ Record total usage when available; otherwise report usage as unknown.</code></pr
 <p>Review reports and snapshots before sharing. Never commit raw session logs or credentials.</p>
 </section>
 <section id="development-and-removal"><h2>Maintenance and removal</h2>
-<p>Disable or uninstall <strong>token-max</strong> in your app's plugin manager. To stop or remove local helpers installed from a checkout:</p>
+<p>Turn off or uninstall <strong>token-max</strong> in your app's plugin manager. To stop or remove local helpers installed from a checkout:</p>
 <pre><code>python3 plugins/token-max/antigravity.py --remove
 python3 plugins/token-max/install_prkit.py --remove
 python3 plugins/token-max/meter/setup_meter.py stop</code></pre>
 <p>After stopping the login agents, move <code>~/.local/bin/tm-focus</code>, <code>~/.local/bin/tm-prkit</code>, <code>~/.local/bin/token-meter</code>, <code>~/Applications/Token Max.app</code>, and <code>~/.local/share/token-max-meter</code> to Trash only when you no longer need your history.</p>
 <details><summary>Maintainer checks (not needed by plugin users)</summary>
-<pre><code>python3 -m pip install -r requirements-catalog.txt tiktoken==0.14.0
+<pre><code>vale sync
+vale .
+python3 -m pip install -r requirements-catalog.txt tiktoken==0.14.0
 python3 scripts/check_catalog_info.py
 python3 scripts/benchmark.py --output site/benchmark.txt
 python3 scripts/benchmark_prkit.py --output site/benchmark-prkit.txt
@@ -268,7 +270,7 @@ python3 scripts/package_release.py "$(mktemp -d)"</code></pre>
 <details><summary>The menu bar app shows a warning triangle (⚠)</summary><p>The collector has not updated in over 3 minutes. Run <code>token-meter --minutes 60</code> or check LaunchAgent status with <code>launchctl list | grep token-max</code>.</p></details>
 <details><summary><code>setup_meter.py prepare</code> says a path already exists</summary><p>The installer never overwrites existing files or installations. Check the reported path before moving it aside to retry.</p></details>
 </section>
-<section id="hosting"><h2><span class="section-number">12</span>Website &amp; GitHub Pages</h2>
+<section id="hosting"><h2><span class="section-number">12.</span> Website &amp; GitHub Pages</h2>
 <p>This site is plain static HTML, CSS, SVG/PNG assets, and a small progressive-enhancement script in <code>site/</code>. No framework build, analytics, cookies, or log uploads are used.</p>
 <h3>Local preview</h3>
 <pre><code>git archive --format=zip HEAD:plugins/token-max &gt; site/token-max.zip
@@ -276,10 +278,10 @@ python3 scripts/check_site.py
 python3 -m http.server 8000 --directory site</code></pre>
 <p>Open <a href="http://localhost:8000">localhost:8000</a>. The site works without JavaScript; <code>site.js</code> adds copy buttons and active section highlighting.</p>
 <h3>Deployment &amp; releases</h3>
-<p><code>.github/workflows/pages.yml</code> runs tests, catalog validation, and site checks on pull requests and pushes to <code>main</code>, then deploys only <code>site/</code> from <code>main</code> via OIDC. Actions are pinned to commit SHAs.</p>
+<p><code>.github/workflows/pages.yml</code> runs Vale Google-style checks, tests, catalog validation, and site checks on pull requests and pushes to <code>main</code>, then deploys only <code>site/</code> from <code>main</code> via OIDC. Actions are pinned to commit SHAs.</p>
 <p>Version tags matching <code>vX.Y.Z</code> trigger <code>.github/workflows/release.yml</code> to package <code>token-max-claude.zip</code>, <code>token-max-codex.zip</code>, and <code>SHA256SUMS</code> and refresh the marketplace. Prefix a signed tag subject with <code>[manual] </code> to stage assets and publish under your own maintainer account.</p>
 <div class="table-scroll"><table><thead><tr><th>DNS field</th><th>Value</th></tr></thead><tbody><tr><td>Type</td><td><code>CNAME</code></td></tr><tr><td>Name</td><td><code>token-max</code></td></tr><tr><td>Target</td><td><code>swack-tools.github.io</code></td></tr></tbody></table></div>
 <p>Set <strong>Settings → Pages</strong> to <strong>GitHub Actions</strong>, configure <code>token-max.swacktech.com</code>, keep Cloudflare in DNS-only mode, and enable <strong>Enforce HTTPS</strong> after certificate provisioning.</p>
 </section>
-<footer><strong>token max</strong><span>Measure the work. Keep what helps.</span><a href="https://github.com/swack-tools/token-max-ai-plugin">Source on GitHub ↗</a></footer>
+<footer><strong>Token Max</strong><span>Measure the work. Keep what helps.</span><a href="https://github.com/swack-tools/token-max-ai-plugin">Source on GitHub ↗</a></footer>
 </main></div></body></html>

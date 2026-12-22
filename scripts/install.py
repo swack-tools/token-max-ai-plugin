@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the token-audit skill, PR Kit command and local reference pages."""
+"""Install the token-audit skill, PR Kit command, and local reference pages."""
 import argparse
 import os
 from pathlib import Path
