@@ -97,3 +97,64 @@ class DistributionTests(unittest.TestCase):
                 self.assertEqual(list(links.iterdir()), [conflict])
                 self.assertEqual(conflict.read_text(), "preserve")
                 conflict.unlink()
+
+    def test_antigravity_status_and_repair_from_release_archive(self):
+        import os
+        import subprocess
+        import sys
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            env = dict(os.environ, HOME=temp)
+            env.pop("PYTHONPATH", None)
+            subprocess.run([sys.executable, str(ROOT / "scripts/package_release.py"), temp],
+                           env=env, cwd=home, check=True, capture_output=True)
+            with zipfile.ZipFile(home / "token-max-codex.zip") as archive:
+                archive.extractall(home / "codex")
+            plugin = home / "codex/token-max"
+            setup = plugin / "antigravity.py"
+            links = home / ".gemini/config/skills"
+
+            def invoke(*args, check=True):
+                return subprocess.run([sys.executable, str(setup), *args], env=env, cwd=home,
+                                      text=True, capture_output=True, check=check)
+
+            initial_status = invoke("--status", check=False)
+            self.assertEqual(initial_status.returncode, 1)
+            self.assertIn("token-audit: missing", initial_status.stdout)
+            self.assertFalse(links.exists())
+
+            invoke()
+            unrelated = links / "custom-user-skill"
+            unrelated.mkdir()
+            (unrelated / "SKILL.md").write_text("keep")
+            (links / "token-audit").unlink()
+            stale_checkout = home / "old-checkout/pr-state"
+            stale_checkout.mkdir(parents=True)
+            (links / "pr-state").unlink()
+            (links / "pr-state").symlink_to(stale_checkout)
+
+            degraded = invoke("--status", check=False)
+            self.assertEqual(degraded.returncode, 1)
+            self.assertIn("token-audit: missing", degraded.stdout)
+            self.assertIn(f"pr-state: mismatched -> {stale_checkout}", degraded.stdout)
+
+            conflict_dir = links / "token-focus"
+            conflict_dir.unlink()
+            conflict_dir.mkdir()
+            (conflict_dir / "marker").write_text("real-dir")
+            failed_repair = invoke("--repair", check=False)
+            self.assertNotEqual(failed_repair.returncode, 0)
+            self.assertFalse((links / "token-audit").exists())
+            self.assertEqual((links / "pr-state").readlink(), stale_checkout)
+            self.assertTrue((conflict_dir / "marker").is_file())
+
+            (conflict_dir / "marker").unlink()
+            conflict_dir.rmdir()
+            invoke("--repair")
+            repaired = invoke("--status", check=False)
+            self.assertEqual(repaired.returncode, 0)
+            self.assertIn("token-audit: ok", repaired.stdout)
+            self.assertEqual((links / "pr-state").resolve(), (plugin / "skills/pr-state").resolve())
+            self.assertEqual((unrelated / "SKILL.md").read_text(), "keep")
