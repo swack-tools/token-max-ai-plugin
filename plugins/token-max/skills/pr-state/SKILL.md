@@ -1,6 +1,6 @@
 ---
 name: pr-state
-description: Share one GitHub PR snapshot and branch owner across coding sessions, including checks, reviews and integration status.
+description: Share one GitHub PR snapshot and branch owner across coding sessions, including checks, reviews, and integration status.
 ---
 
 For opt-in comparisons use `~/.local/bin/tm-prkit` if explicitly configured. Otherwise run `prkit` examples with `python3 <plugin>/prkit_cli.py`. Resolve <plugin> two levels up from this SKILL.md directory after following symlinks. Keep the working directory. Confirm the GitHub host and account before remote reads.

@@ -1,6 +1,6 @@
 ---
 name: compact-read
-description: Page long source files, search hits or saved logs with bounded output and reuse unchanged excerpts.
+description: Page long source files, search hits, or saved logs with bounded output and reuse unchanged excerpts.
 ---
 
 For opt-in comparisons use `~/.local/bin/tm-prkit` if explicitly configured. Otherwise run `prkit` examples with `python3 <plugin>/prkit_cli.py`. Resolve <plugin> two levels up from this SKILL.md directory after following symlinks. Keep the working directory. Confirm the GitHub host and account before remote reads.

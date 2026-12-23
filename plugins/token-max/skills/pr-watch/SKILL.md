@@ -1,6 +1,6 @@
 ---
 name: pr-watch
-description: Watch GitHub CI, Codex App feedback and review threads until evidence changes without repeatedly prompting the model.
+description: Watch GitHub CI, Codex App feedback, and review threads until evidence changes without repeatedly prompting the model.
 ---
 
 For opt-in comparisons use `~/.local/bin/tm-prkit` if explicitly configured. Otherwise run `prkit` examples with `python3 <plugin>/prkit_cli.py`. Resolve <plugin> two levels up from this SKILL.md directory after following symlinks. Keep the working directory. Confirm the GitHub host and account before remote reads.
