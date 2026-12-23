@@ -16,6 +16,10 @@ Prepare creates a private copy at ~/.local/share/token-max-meter, downloads tikt
 
 Use tm-focus for excerpts, literal search, and handoff notes. Use tm-prkit instead of prkit for measured PR Kit commands. Confirm GitHub account and host before GitHub reads. Use token-meter --minutes 60 for a terminal report. The background collector also measures bounded reads (including multi-range `sed -n` slices and local Codex JS `tools.exec_command` / `store()` worktree wrappers, excluding remote `ssh`/container runners and conditional shell branches), scoped file searches, quiet-monitor logs, capped tool outputs, and unwrapped PR Kit calls directly from local session logs without storing paths, commands, or helper text in `counts.db`.
 
+## Update
+
+Run `python3 meter/setup_meter.py update` from the unpacked plugin root to refresh `~/.local/share/token-max-meter/` (scripts, `README.md`, and `MenuBar/main.swift`) and rebuild `~/Applications/Token Max.app` while keeping `counts.db`, `.venv`, and cached encodings untouched. If the menu bar login agent is loaded, `update` restarts it so the updated viewer and Guide load right away. Custom or symlinked wrappers and agents are refused cleanly.
+
 ## Stop and removal
 
 Run `python3 meter/setup_meter.py stop` from the same unpacked plugin root. This removes the two login agents. Explicit helper calls can still record comparisons. To uninstall, move the installed tm-focus, tm-prkit, and token-meter commands, app, and private directory to Trash after checking their paths. Moving the private directory also removes access to your measurement history. Keep a private backup if needed. Remove any instruction lines you added.
