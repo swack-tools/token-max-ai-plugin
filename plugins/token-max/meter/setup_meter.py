@@ -120,8 +120,13 @@ def _agent_jobs():
 def _validate_update_targets():
     if BASE.is_symlink() or not BASE.is_dir() or not (BASE / "meter.py").is_file() or not PY.is_file():
         raise SystemExit("Existing meter installation not found. Run prepare first.")
-    if APP.is_symlink() or (os.path.lexists(APP) and not APP.is_dir()):
-        raise SystemExit(f"Refusing to change unexpected app path: {APP}")
+    for app_dir in (APP, APP / "Contents", APP / "Contents/MacOS", APP / "Contents/_CodeSignature"):
+        if app_dir.is_symlink() or (os.path.lexists(app_dir) and not app_dir.is_dir()):
+            raise SystemExit(f"Refusing to change unexpected app path: {app_dir}")
+    if APP.is_dir():
+        for item in APP.rglob("*"):
+            if item.is_symlink():
+                raise SystemExit(f"Refusing to change symlinked app item: {item}")
     for subdir in (BASE / "MenuBar", BASE / "prkit"):
         if subdir.is_symlink() or (os.path.lexists(subdir) and not subdir.is_dir()):
             raise SystemExit(f"Refusing to change unexpected directory: {subdir}")
@@ -129,6 +134,7 @@ def _validate_update_targets():
         [BASE / name for name, _ in METER_FILES]
         + [BASE / "focus.py", BASE / "plugin.json"]
         + [BASE / "MenuBar" / name for name, _ in MENUBAR_FILES]
+        + [BASE / "MenuBar/TokenMax", APP / "Contents/MacOS/TokenMax", APP / "Contents/Info.plist"]
     )
     for target in managed_files:
         if target.is_symlink() or (os.path.lexists(target) and not target.is_file()):

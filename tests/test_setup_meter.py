@@ -107,6 +107,10 @@ class SetupMeterTests(unittest.TestCase):
             "symlink_readme",
             "symlink_prkit",
             "symlink_app",
+            "symlink_app_contents",
+            "symlink_app_macos",
+            "symlink_app_info_plist",
+            "symlink_menubar_tokenmax",
             "symlink_wrapper",
             "custom_wrapper",
             "custom_plist",
@@ -137,6 +141,16 @@ class SetupMeterTests(unittest.TestCase):
                 elif case == "symlink_app":
                     self.app.rmdir()
                     self.app.symlink_to(outside)
+                elif case == "symlink_app_contents":
+                    (self.app / "Contents").symlink_to(outside)
+                elif case == "symlink_app_macos":
+                    (self.app / "Contents").mkdir()
+                    (self.app / "Contents/MacOS").symlink_to(outside)
+                elif case == "symlink_app_info_plist":
+                    (self.app / "Contents").mkdir()
+                    (self.app / "Contents/Info.plist").symlink_to(outside)
+                elif case == "symlink_menubar_tokenmax":
+                    (self.base / "MenuBar/TokenMax").symlink_to(outside)
                 elif case == "symlink_wrapper":
                     (self.bin / "tm-focus").unlink()
                     (self.bin / "tm-focus").symlink_to(outside)
