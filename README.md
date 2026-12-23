@@ -112,7 +112,7 @@ python3 meter/setup_meter.py start
 ~/.local/bin/tm-focus status
 ```
 
-`prepare` creates a private copy at `~/.local/share/token-max-meter`, installs `tiktoken 0.14.0` and `o200k_base` once, builds `~/Applications/Token Max.app`, and creates `tm-focus`, `tm-prkit`, and `token-meter` under `~/.local/bin`. `start` enables two silent login agents (viewer and once-per-minute background scan). No macOS notifications are sent. Run `python3 meter/setup_meter.py stop` to remove the login agents. See [meter setup and removal](plugins/token-max/meter/README.md).
+`prepare` creates a private copy at `~/.local/share/token-max-meter`, installs `tiktoken 0.14.0` and `o200k_base` once, builds `~/Applications/Token Max.app`, and creates `tm-focus`, `tm-prkit`, and `token-meter` under `~/.local/bin`. Run `python3 meter/setup_meter.py update` after pulling new changes to refresh the local files and menu bar app while preserving `counts.db` and `.venv`. `start` enables two silent login agents (viewer and once-per-minute background scan). No macOS notifications are sent. Run `python3 meter/setup_meter.py stop` to remove the login agents. See [meter setup and removal](plugins/token-max/meter/README.md).
 
 ## Use
 

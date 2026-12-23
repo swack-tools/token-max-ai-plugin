@@ -76,7 +76,7 @@ tldr prkit</code></pre>
 <pre><code>python3 meter/setup_meter.py prepare
 python3 meter/setup_meter.py start
 ~/.local/bin/tm-focus status</code></pre>
-<p><code>prepare</code> copies the meter to <code>~/.local/share/token-max-meter</code>, installs <code>tiktoken 0.14.0</code> and <code>o200k_base</code> once, builds <code>~/Applications/Token Max.app</code>, and creates <code>tm-focus</code>, <code>tm-prkit</code>, and <code>token-meter</code> in <code>~/.local/bin</code>. <code>start</code> enables two silent per-user login agents. Run <code>python3 meter/setup_meter.py stop</code> to remove the login agents.</p>
+<p><code>prepare</code> copies the meter to <code>~/.local/share/token-max-meter</code>, installs <code>tiktoken 0.14.0</code> and <code>o200k_base</code> once, builds <code>~/Applications/Token Max.app</code>, and creates <code>tm-focus</code>, <code>tm-prkit</code>, and <code>token-meter</code> in <code>~/.local/bin</code>. Run <code>python3 meter/setup_meter.py update</code> after pulling changes to refresh the local files and menu bar app while keeping <code>counts.db</code> and <code>.venv</code>. <code>start</code> enables two silent per-user login agents. Run <code>python3 meter/setup_meter.py stop</code> to remove the login agents.</p>
 <p>Official references: <a href="https://developers.openai.com/plugins/build/plugins">OpenAI plugins and marketplaces</a>, <a href="https://code.claude.com/docs/en/plugin-marketplaces">Claude Code marketplaces</a>, and <a href="https://support.claude.com/en/articles/13837440-use-plugins-in-claude">Claude Desktop plugin installation</a>.</p>
 </section>
 <section id="menubar"><h2><span class="section-number">02.</span> macOS menu bar app &amp; silent meter</h2>
