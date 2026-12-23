@@ -11,12 +11,12 @@
 <header class="masthead"><a class="brand" href="index.html"><span class="mark" aria-hidden="true">t−</span>Token Max<small>/ evidence</small></a><a class="repository" href="index.html">Installation &amp; guide ↗</a></header>
 <div class="layout"><aside class="sidebar"><nav aria-label="Review sections"><p class="nav-label">The evidence</p>
 <a href="#verdict">What is proven?</a><a href="#mechanisms">Hooks &amp; mechanisms</a><a href="#benchmark">Collector benchmark</a><a href="#pr-kit-benchmark">PR Kit benchmark</a><a href="#session-replay">Real-world replay</a><a href="#quality">Quality &amp; information loss</a><a href="#findings">Code review findings</a><a href="#research">Papers &amp; engineering blogs</a><a href="#experiment">Whole-task evaluation</a><a href="#future-hooks">Before adding hooks</a><a href="#reproduce">Reproduce the review</a></nav>
-<div class="sidebar-note">Token Max 0.6.0 · December 21, 2026<br>Local measurements · primary sources</div></aside>
+<div class="sidebar-note">Token Max 0.6.1 · December 23, 2026<br>Local measurements · primary sources</div></aside>
 <main id="main">
 <section class="intro" id="verdict"><p class="eyebrow">Implementation review · Research · Reproducible measurements</p>
 <h1>Smaller context,<br><em>show the evidence</em></h1>
 <p class="lede">The collector can make an audit cheaper to read. Whole-task savings and preserved model quality are still unmeasured.</p>
-<p><strong>Token Max 0.6.0</strong> ships eight skills for Codex, Claude, and Antigravity. The default audit runs in chat and proposes changes. The optional Python collector measures Codex logs. <a href="index.html#pr-kit">PR Kit</a> adds six skills for log reading and coordination across local sessions. <a href="index.html#token-focus">Token Focus</a> narrows searches and excerpts. An optional silent macOS meter compares tool output and estimates the effect on tracked usage.</p>
+<p><strong>Token Max 0.6.1</strong> ships eight skills for Codex, Claude, and Antigravity. The default audit runs in chat and proposes changes. The optional Python collector measures Codex logs. <a href="index.html#pr-kit">PR Kit</a> adds six skills for log reading and coordination across local sessions. <a href="index.html#token-focus">Token Focus</a> narrows searches and excerpts. An optional silent macOS meter compares tool output and estimates the effect on tracked usage.</p>
 <p>There are no runtime hooks. The plugin leaves conversation history, model routing, and tool calls alone. Two synthetic benchmarks below measure text returned by the collector and by PR Kit’s log reader. A separate <a href="#session-replay">real-world replay</a> estimates paging costs from recorded replies. None covers the native chat audit or the cost of a complete PR.</p>
 <p>The demonstrated result is narrower: compact metadata needs fewer text tokens than reading a large, verbose synthetic log in full. Small inputs can get larger. Metadata correctness is tested; downstream coding success has not been evaluated in paired model runs. No percentage below is a promised reduction in API bills, subscription usage, or future sessions.</p>
 <div class="callout"><strong>Decision:</strong> use the report to select evidence worth reading. Keep the original log available. A size ranking cannot replace a transcript or establish that a task passed.</div>
@@ -51,11 +51,11 @@
 <section id="pr-kit-benchmark"><h2>PR Kit benchmark</h2>
 <p>How much text does it take to find one known error and check for it again? This benchmark runs the shipped <code>compact-read</code> helper on three synthetic logs. Each ends in <code>ERROR: migration checksum mismatch</code> after zero, 100, or 2,000 passing tests.</p>
 <div class="table-scroll"><table><thead><tr><th>Log lines</th><th>Full log once</th><th>First match</th><th>Unchanged repeat</th><th>Skill + both replies</th></tr></thead><tbody>
-<tr><td>1</td><td>6</td><td>67</td><td>45</td><td>363</td></tr>
-<tr><td>101</td><td>706</td><td>63</td><td>41</td><td>355</td></tr>
-<tr><td>2,001</td><td>14,006</td><td>64</td><td>41</td><td>356</td></tr>
+<tr><td>1</td><td>6</td><td>67</td><td>45</td><td>364</td></tr>
+<tr><td>101</td><td>706</td><td>63</td><td>41</td><td>356</td></tr>
+<tr><td>2,001</td><td>14,006</td><td>64</td><td>41</td><td>357</td></tr>
 </tbody></table></div>
-<p>All columns after log length count text tokens using the same encoding as the collector. The last column adds the full skill file once (251 tokens) and both JSON replies, including hashes. For the one-line log, reading the error directly costs just six tokens. Reading the skill and both replies takes 356 tokens on the longest log. Use a filter when you know what to look for.</p>
+<p>All columns after log length count text tokens using the same encoding as the collector. The last column adds the full skill file once (252 tokens) and both JSON replies, including hashes. For the one-line log, reading the error directly costs just six tokens. Reading the skill and both replies takes 357 tokens on the longest log. Use a filter when you know what to look for.</p>
 <p>The first call selects <code>--match 'ERROR:'</code>. The second repeats that filter with <code>--known</code> and the previous hash. Each run checks the exact numbered line, the unchanged response, and detection of a second matching error after a change. The helper still scans the file. Unrelated lines can change without changing the selected excerpt.</p>
 <p>Filtering omits context and can miss failures with other wording. Check the exit status and read surrounding lines before diagnosing a failure. These counts exclude commands, model reasoning, tool framing, and additional reads. <a href="benchmark-prkit.txt">Download PR Kit measurements and fixture hashes</a>.</p>
 </section>

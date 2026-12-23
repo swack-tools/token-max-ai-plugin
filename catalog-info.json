@@ -429,7 +429,7 @@
     },
     "antigravity": {
       "status": "documented",
-      "notes": "Run python3 plugins/token-max/antigravity.py from a stable checkout to link all eight skills into ~/.gemini/config/skills.",
+      "notes": "Run `python3 plugins/token-max/antigravity.py` from a stable checkout to link all eight skills into `~/.gemini/config/skills`.",
       "sources": [
         {
           "path": "README.md",

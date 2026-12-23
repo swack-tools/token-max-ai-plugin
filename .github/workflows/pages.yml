@@ -51,7 +51,8 @@ jobs:
           set -euo pipefail
           vale --no-global --plain-progress sync
           python3 - <<'PY'
-          import json, subprocess, sys
+          import json, pathlib, subprocess, sys, yaml
+
           proc = subprocess.run(["vale", "--no-global", "--output=JSON", "."], capture_output=True, text=True)
           if proc.stderr:
               sys.stderr.write(proc.stderr)
@@ -60,7 +61,56 @@ jobs:
           if proc.returncode != 0 or alerts:
               subprocess.run(["vale", "--no-global", "--no-color", "--no-exit", "."], check=False)
               raise SystemExit(1)
-          print("Vale passed with 0 errors and 0 warnings.")
+
+          snippets = []
+          for skill in sorted(pathlib.Path("plugins/token-max/skills").glob("*/SKILL.md")):
+              frontmatter = yaml.safe_load(skill.read_text().split("---", 2)[1]) or {}
+              if isinstance(frontmatter.get("description"), str):
+                  snippets.append((f"{skill} [frontmatter.description]", frontmatter["description"]))
+
+          keys = ("description", "shortDescription", "longDescription", "defaultPrompt",
+                  "title", "expected_behavior", "notes", "prerequisites")
+          manifests = [
+              pathlib.Path("plugins/token-max/plugin.json"),
+              pathlib.Path("plugins/token-max/.codex-plugin/plugin.json"),
+              pathlib.Path("plugins/token-max/.claude-plugin/plugin.json"),
+              pathlib.Path(".claude-plugin/marketplace.json"),
+              pathlib.Path(".agents/plugins/marketplace.json"),
+              pathlib.Path("catalog-info.json"),
+          ]
+
+          def walk(obj, label):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if k in keys:
+                          if isinstance(v, str):
+                              snippets.append((f"{label}.{k}", v))
+                          elif isinstance(v, list):
+                              for idx, item in enumerate(v):
+                                  if isinstance(item, str):
+                                      snippets.append((f"{label}.{k}[{idx}]", item))
+                      else:
+                          walk(v, f"{label}.{k}")
+              elif isinstance(obj, list):
+                  for idx, item in enumerate(obj):
+                      walk(item, f"{label}[{idx}]")
+
+          for manifest in manifests:
+              walk(json.loads(manifest.read_text()), str(manifest))
+
+          meta_failures = 0
+          for label, text in snippets:
+              res = subprocess.run(["vale", "--no-global", "--ext=.md", "--output=JSON"],
+                                   input=text + "\n", capture_output=True, text=True)
+              parsed = json.loads(res.stdout or "{}")
+              items = [a for entries in parsed.values() for a in entries]
+              if res.returncode != 0 or items:
+                  meta_failures += len(items) or 1
+                  for a in items:
+                      print(f"{label}: [{a['Severity']}] {a['Check']}: {a['Match']!r} -> {a['Message']}", file=sys.stderr)
+          if meta_failures:
+              raise SystemExit(1)
+          print("Vale passed with 0 errors and 0 warnings across files and metadata.")
           PY
 
   upload:
