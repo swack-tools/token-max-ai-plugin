@@ -86,7 +86,7 @@ From a stable checkout on macOS or Linux, link all eight skills into `~/.gemini/
 python3 plugins/token-max/antigravity.py
 ```
 
-Restart Antigravity after installing. Run the same command with `--remove` before moving the checkout. Existing unrelated skills are preserved.
+Restart Antigravity after installing. Run the same command with `--status` to verify all eight links, `--repair` to relink missing or moved symlinks, or `--remove` before moving the checkout. Existing unrelated skills are preserved.
 
 ### PR Kit command-line tool (`prkit`)
 
