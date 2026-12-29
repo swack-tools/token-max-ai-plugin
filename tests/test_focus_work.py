@@ -42,6 +42,16 @@ class WorkTests(unittest.TestCase):
         f.write_bytes(b"\0")
         self.invoke("delta", "../key", f, code=2)
 
+    def test_standalone_leaves_meter_install_path_free(self):
+        meter = self.dir / ".local/share/token-max-meter"
+        self.invoke("resume", "missing", code=2)
+        self.assertFalse(meter.exists())
+        note = {k: "value" for k in focus_work.FIELDS}
+        self.invoke("checkpoint", "saved", data=json.dumps(note))
+        meter.mkdir(parents=True, exist_ok=False)
+        self.assertEqual(self.invoke("resume", "saved"), note)
+        self.assertEqual(list(meter.iterdir()), [])
+
     def test_checkpoint(self):
         note = {k:"value" for k in focus_work.FIELDS}
         self.invoke("checkpoint", "a", data=json.dumps(note))

@@ -103,7 +103,8 @@ def main():
     installed = Path(__file__).resolve().parent == ROOT.resolve()
     try:
         if a.op in ("delta", "resume", "checkpoint", "verify"):
-            raise SystemExit(focus_work.run(a, ROOT, installed))
+            work_root = ROOT if installed else ROOT.with_name("token-max-focus")
+            raise SystemExit(focus_work.run(a, work_root, installed))
         if a.op == "status":
             if not installed:
                 parser.error("Use the optional meter installation for status.")
