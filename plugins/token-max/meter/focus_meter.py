@@ -48,24 +48,25 @@ def checkpoint_hint():
     """Claim a single advisory for this thread and window. Never start a job."""
     client, sid = identity()
     if client != "Codex" or not sid:
-        return
+        return None
     try:
         with closing(sqlite3.connect((meter.B/"counts.db").as_uri()+"?mode=rw",
                                      uri=True,timeout=.15)) as d, d:
             row = d.execute("select data,notified from focus_health where sid=?", (sid,)).fetchone()
             if not row:
-                return
+                return None
             state = json.loads(row[0])
             window = state.get("window", "initial")
             stamp, tokens = state.get("current", (0, 0))
             if row[1] == window or tokens < 100000 or not 0 <= time.time()-stamp < 300:
-                return
+                return None
             claimed = d.execute("""update focus_health set notified=?
                 where sid=? and data=? and notified is ?""", (window, sid, row[0], row[1])).rowcount
         if claimed:
             return "Input ≥100k. At the next safe boundary use tm-focus checkpoint with revision, evidence and next unread spans. Keep all checks and reviews."
     except (sqlite3.Error, ValueError, TypeError, AttributeError, OSError):
-        return
+        return None
+    return None
 
 
 def recovery_status(d, now):

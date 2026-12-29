@@ -2572,9 +2572,10 @@ def logs(d, path, a, s, start, emit_usage=True, observed_at=None):
                 t = int(datetime.datetime.fromisoformat(ts).timestamp())
                 if a == "Codex":
                     x = row.get("payload") or {}
-                    if signals and observed_at - 3600 < t <= observed_at and isinstance(x, dict):
+                    if signals and isinstance(x, dict) and (t <= observed_at or t <= time.time()):
                         try:
-                            signals.observe(health, t, row.get("type"), x)
+                            signals.observe(health, t, row.get("type"), x, observed_at - 3600,
+                                            s.get("prev_tc", s.get("prev")))
                         except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
                             s["focus_errors"] = s.get("focus_errors", 0) + 1
                     if row.get("type") in ("turn_context", "session_meta"):

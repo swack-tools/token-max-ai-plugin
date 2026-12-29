@@ -84,6 +84,8 @@ tm-focus compare baseline.log first.log second.log
 - Keep observer IDs, ownership, authority, evidence paths, blockers and next unchecked steps in the note. Repeat `--file` up to 12 times. Resume verifies the snapshot and checks file bytes again. Treat displayed ranges as historical. Scope mismatches or changed files invalidate coverage. Refresh live jobs, head, base, tests, and reviews. Keep independent reviewers separate.
 - Compare up to 12 saved variants to one fixed baseline. This command saves private snapshots and runs no tests. Run all checks for each variant, including identical results. Read full JSON Lines diffs when the shared preview runs out. Each edit gives the zero-based start and exclusive stop in the baseline, removed lines, and replacement lines. Apply edits in reverse order. Line endings and whitespace survive. Large comparisons can use one full replacement.
 
+Existing untracked checkpoints remain readable under their original session key. Confirm ownership when a legacy note has no client label. Save it again to bind the client. Finish earlier pages or use a new key when the pending range limit is reached.
+
 ### Recovery signals
 
 The optional meter observes local Codex events during its regular scan. It keeps per-thread counters and short-lived line hashes in the private database. After a recent input of at least 100k tokens, the next installed read, search, ranges or status command can print one checkpoint hint on standard error per observed context. It never forces a reset or starts a model call.

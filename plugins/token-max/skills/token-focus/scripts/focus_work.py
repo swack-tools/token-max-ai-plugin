@@ -120,9 +120,13 @@ def run(args, root, installed):
     pointer = folder / ("checkpoint" if args.op == "resume" else args.op)
     if args.op in ("checkpoint", "resume"):
         client = focus_recovery.profile(args)["client"]
-        if args.reviewer != "work" or client in ("CLAUDE", "ANTIGRAVITY"):
+        if client or args.reviewer != "work":
             key = json.dumps([client, args.reviewer]).encode()
             pointer = folder / ("checkpoint-" + digest(key))
+    legacy = (args.op == "resume" and args.reviewer == "work" and not pointer.exists()
+              and (folder / "checkpoint").is_file())
+    if legacy:
+        pointer = folder / "checkpoint"
     with (folder / (pointer.name + ".lock")).open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -136,12 +140,17 @@ def run(args, root, installed):
             if digest(raw) != previous.name:
                 raise ValueError("Checkpoint integrity check failed.")
             note = json.loads(raw)
+            if legacy:
+                if not isinstance(note, dict) or set(note) != set(FIELDS):
+                    raise ValueError("Only untracked notes can use the legacy checkpoint path.")
+                print("Legacy checkpoint has no client label. Verify ownership and save a new checkpoint.",
+                      file=sys.stderr)
             if "sources" in note:
                 note["sources"] = focus_recovery.resume(args, root, note["sources"])
             else:
                 if client:
                     with focus_recovery.ledger(root, args) as book:
-                        book.clear()
+                        focus_recovery.clear_context(book)
                 if args.revision or args.base:
                     note["sources"] = dict(same_scope=False, files=[], action="Untracked checkpoint. Revalidate.")
             print(json.dumps(note, ensure_ascii=False))

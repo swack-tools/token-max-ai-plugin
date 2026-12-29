@@ -26,6 +26,7 @@ def _usage(value):
         i, c, o = (value.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens"))
         if all(type(n) is int for n in (i, c, o)) and 0 <= c <= i and o >= 0:
             return i-c, o, i
+    return None
 
 
 def compacted(state, t, payload):
@@ -62,9 +63,12 @@ def recovery(state, now):
     return result
 
 
-def observe(state, t, event_type, payload):
+def observe(state, t, event_type, payload, since=None, previous=None):
     """Process a single thread in log order. Never mix the two usage streams."""
     kind = payload.get("type")
+    recent = since is None or t > since
+    if not recent and kind != "token_count":
+        return
     if event_type == "compacted":
         compacted(state, t, payload)
     elif kind in ("function_call_output", "custom_tool_call_output"):
@@ -77,8 +81,12 @@ def observe(state, t, event_type, payload):
         count = total.get("total_tokens") if isinstance(total, dict) else None
         usage = _usage(info.get("last_token_usage"))
         if usage and type(count) is int and count > 0 and count != state.get("total"):
+            # A meter upgrade can start mid-file with just the old cumulative vector.
+            same = "total" not in state and previous == [
+                total.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens")]
             state["total"] = count
-            request(state, t, usage[0], usage[2])
+            if recent and not same:
+                request(state, t, usage[0], usage[2])
 
 
 def output(state, t, value):

@@ -136,6 +136,13 @@ def _selection(args):
     return plan, lines
 
 
+def clear_context(book):
+    book.pop("context", None)
+    for item in book.get("files", {}).values():
+        item.pop("in_context", None)
+        item.pop("last_overlap", None)
+
+
 def ranges(args, root):
     require_session()
     identity = profile(args)
@@ -151,15 +158,21 @@ def ranges(args, root):
             raise ValueError("Selection, file or scope changed. Restart without the cursor.")
     result = dict(files=[], next=None, shadow_only=True)
     with ledger(root, args) as book:
-        if book.get("scope") != identity or book.get("context") != context:
+        if book.get("scope") != identity:
             book.clear()
             book.update(scope=identity, context=context, files={})
+        elif book.get("context") != context:
+            clear_context(book)
+            book["context"] = context
         recorded = book["files"]
         offset = size = 0
         for name, entry in plan.items():
             checksum = entry["sha256"]
             prior = recorded.pop(name, {})
-            displayed = prior.get("displayed", []) if prior.get("sha256") == checksum else []
+            if prior.get("sha256") != checksum:
+                prior = {}
+            displayed = prior.get("displayed", [])
+            visible = prior.get("in_context", [])
             rows, shown, overlap = [], [], []
             for lo, hi in entry["spans"]:
                 if offset + hi - lo + 1 <= start:
@@ -180,11 +193,13 @@ def ranges(args, root):
                     offset += 1
                     rows.append([n, line])
                     shown.append([n, n])
-                    if context and any(a <= n <= b for a, b in displayed):
+                    if context and any(a <= n <= b for a, b in visible):
                         overlap.append([n, n])
                 if result["next"]:
                     break
             recorded[name] = dict(sha256=checksum, displayed=_merge(displayed+shown)[-MAX_SPANS:],
+                                  in_context=_merge(visible+shown)[-MAX_SPANS:] if context else [],
+                                  pending=prior.get("pending", []),
                                   last_overlap=_merge(overlap)[-MAX_SPANS:])
             if rows:
                 result["files"].append(dict(path=name, sha256=checksum, rows=rows,
@@ -197,9 +212,16 @@ def ranges(args, root):
             old = recorded.get(name, {})
             if old.get("sha256") != entry["sha256"]:
                 old = recorded[name] = dict(sha256=entry["sha256"], displayed=[])
-            old["pending"] = _pending(entry["spans"], old["displayed"])
+            requested = _merge(old.get("pending", []) + entry["spans"])
+            old["pending"] = _pending(requested, old["displayed"])
+            if len(old["pending"]) > MAX_SPANS:
+                raise ValueError("Too many pending ranges. Finish earlier pages or use a new key.")
         while len(recorded) > MAX_RANGES:
-            del recorded[next(iter(recorded))]
+            evict = next((name for name, item in recorded.items()
+                          if name not in plan and not item.get("pending")), None)
+            if evict is None:
+                raise ValueError("Too many pending files. Finish earlier pages or use a new key.")
+            del recorded[evict]
     return result
 
 
@@ -233,7 +255,7 @@ def resume(args, root, data):
     results = []
     with ledger(root, args) as book:
         # A resume never certifies that old text remains in the current context.
-        book.clear()
+        clear_context(book)
         for item in data["files"]:
             try:
                 sha = digest(_read(item["path"]).encode())

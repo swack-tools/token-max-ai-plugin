@@ -147,6 +147,40 @@ class Reads(unittest.TestCase):
         Path(save["evidence"]).write_text("{}")
         self.call("resume", "task", *self.rev, code=2)
 
+    def test_pending_survives_other_ranges_and_resume(self):
+        self.source.write_bytes(b"abcdefghij\n"*500)
+        args = [*self.ctx, "--range", self.source, "1", "499"]
+        page = self.page(*args)
+        end = page["files"][0]["rows"][-1][0]
+        self.assertLess(end,499)
+        self.call("ranges","task",*self.ctx,"--range",self.source,"500","500")
+        for step in range(2):
+            self.call("checkpoint", "task", *self.rev, "--file", self.source)
+            entry = self.call("resume", "task", *self.rev)["sources"]["files"][0]
+            self.assertEqual(entry["pending"],[[end+1,499]])
+            self.assertEqual(self.page(*self.ctx)["files"][0]["overlap"], [])
+        self.page(*args,"--cursor",page["next"])
+        self.call("checkpoint","task",*self.rev,"--file",self.source)
+        pending = self.call("resume","task",*self.rev)["sources"]["files"][0]["pending"]
+        self.assertTrue(not pending or pending[0][0]>end+1)
+
+    def test_legacy_client_resume_rejects_tracked_notes(self):
+        for name in ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODEX_THREAD_ID"):
+            self.env = dict(HOME=str(self.root), PATH=os.environ["PATH"], **{name:"legacy"})
+            key = "old-"+name
+            identity = json.dumps(["legacy",str(self.root),key]).encode()
+            folder = self.root/".local/share/token-max-focus/work"/hashlib.sha256(identity).hexdigest()
+            folder.mkdir(parents=True)
+            pointer = folder/"checkpoint"
+            pointer.write_text(focus_work.snapshot(folder,self.note.encode()).name)
+            self.assertEqual(self.call("resume",key),json.loads(self.note))
+            alien = json.dumps(dict(json.loads(self.note),sources={})).encode()
+            pointer.write_text(focus_work.snapshot(folder,alien).name)
+            self.call("resume",key,code=2)
+            self.call("checkpoint",key,*self.rev,"--file",self.source)
+            self.assertTrue(self.call("resume",key,*self.rev)["sources"]["same_scope"])
+            self.call("resume",key,"--reviewer","peer",code=2)
+
     def test_bad_inputs_fail_visibly(self):
         self.page(code=2)
         self.page(*self.ctx, key=" ", code=2)
@@ -200,6 +234,34 @@ def request(count, size=100000):
 
 
 class Signals(unittest.TestCase):
+    def test_cold_start_and_in_flight_events(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(meter,"B",Path(tmp)):
+            d = meter.connect()
+            self.addCleanup(d.close)
+            f = Path(tmp)/"session.jsonl"
+            now = int(time.time())-10
+            def record(t,kind,payload):
+                ts = datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat()
+                return json.dumps(dict(timestamp=ts,type=kind,payload=payload))+"\n"
+            f.write_text(record(now-3700,"event_msg",request(101,100))+
+                         record(now+1,"compacted",reset())+
+                         record(now+2,"event_msg",request(101,100)))
+            state = {}
+            with d:
+                meter.logs(d,f,"Codex",state,now-3600,observed_at=now)
+            with f.open("a") as out:
+                out.write(record(now+3,"event_msg",request(200,180)))
+            with d:
+                meter.logs(d,f,"Codex",state,now-3600,observed_at=now+4)
+            raw, = d.execute("select data from focus_health").fetchone()
+            health = json.loads(raw)
+            result = signals.recovery(health, now+4)
+            self.assertEqual((result["resets"],result["first"],result["second_count"]), (1,178,0))
+            self.assertEqual(signals.summarize(health,now+4)[3],1)
+            state = {}
+            signals.observe(state,now,"event_msg",request(101,100),previous=[100,2,1])
+            self.assertFalse(signals.summarize(state,now)[3])
+
     def test_separate_streams_and_no_false_summary(self):
         state = {}
         signals.observe(state,10,"event_msg",request(1))
