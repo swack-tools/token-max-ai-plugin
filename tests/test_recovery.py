@@ -319,6 +319,33 @@ def request(count, size=100000):
 
 
 class Signals(unittest.TestCase):
+    def test_restore_markers_preserve_request_identity_and_pending_recovery(self):
+        state = {}
+        empty = dict(input_tokens=0, cached_input_tokens=0, output_tokens=0, total_tokens=28000)
+        marker = dict(type="token_count", info=dict(total_token_usage=empty, last_token_usage=empty))
+        signals.observe(state, 1, "event_msg", marker)
+        self.assertEqual(signals.summarize(state, 1)[3], 0)
+        signals.observe(state, 2, "event_msg", request(42))
+        signals.compacted(state, 3, reset())
+        for t, event in enumerate([marker, marker, request(42)], 4):
+            signals.observe(state, t, "event_msg", event)
+        self.assertEqual(signals.recovery(state, 6)["first_count"], 0)
+        self.assertEqual(signals.summarize(state, 6)[3], 1)
+        signals.observe(state, 7, "event_msg", request(28000, 60))
+        self.assertEqual(signals.recovery(state, 7)["first"], 58)
+        self.assertEqual(signals.recovery(state, 7)["second_count"], 0)
+
+    def test_cached_only_and_output_only_requests_survive_empty_markers(self):
+        state = {"pending": ["cell", 12, 8]}
+        for count, (inputs, cached, outputs) in enumerate([(0, 0, 0), (50, 50, 0), (0, 0, 5)], 1):
+            last = dict(input_tokens=inputs, cached_input_tokens=cached, output_tokens=outputs)
+            event = dict(type="token_count", info=dict(total_token_usage=dict(total_tokens=count),
+                                                       last_token_usage=last))
+            signals.observe(state, count, "event_msg", event)
+            signals.wait_event(state, "token_count", event)
+            self.assertEqual(state["pending"][1:], [[12, 8], [0, 0], [0, 5]][count - 1])
+        self.assertEqual(signals.summarize(state, 3)[3], 2)
+
     def test_idle_reset_expires_without_rearming_the_reminder(self):
         for sweep in (False, True):
             with self.subTest(sweep=sweep):
