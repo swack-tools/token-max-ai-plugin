@@ -21,9 +21,9 @@ class MonitorTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def cli(self, *cmd, code=0, cwd=None, seconds=2):
+    def cli(self, *cmd, code=0, cwd=None, seconds=2, windows=1):
         result = subprocess.run([sys.executable, str(SCRIPTS/"focus.py"), "monitor",
-                                 "--seconds", str(seconds), "job", *cmd],
+                                 "--seconds", str(seconds), "--windows", str(windows), "job", *cmd],
                                 cwd=cwd or self.root, env=dict(HOME=str(self.root), PATH=os.environ["PATH"]),
                                 capture_output=True, text=True, timeout=6)
         self.assertEqual(result.returncode, code, result.stderr)
@@ -42,9 +42,24 @@ class MonitorTests(unittest.TestCase):
                              "already_observed")
 
     def test_auto_continue_within_authorization(self):
-        row = self.cli("--windows", "2", "--", "/bin/echo", "running", code=124, seconds=1)
+        row = self.cli("--", "/bin/echo", "running", code=124, seconds=1, windows=2)
         self.assertEqual(row["event"], "window_elapsed")
         self.assertEqual(row["state"], "running")
+
+    def test_second_window_reports_failure_without_model_resume(self):
+        clock = [0]
+        def advance(seconds):
+            clock[0] += seconds
+        def probe(*args, **kwargs):
+            kwargs["stdout"].write(b"running" if clock[0] < 4 else b"failure")
+            return Namespace(returncode=0)
+        with patch.object(monitor.subprocess, "run", probe), \
+             patch.object(monitor.time, "monotonic", lambda: clock[0]), \
+             patch.object(monitor.time, "sleep", advance):
+            code = monitor.observe(self.root, Namespace(seconds=4, windows=2, probe=["test"]), None)
+        self.assertEqual(code, 1)
+        self.assertEqual(clock[0], 5)
+        self.assertEqual(json.loads((self.root/"latest.json").read_text())["polls"], 2)
 
     def test_errors(self):
         for cmd in [("/missing",), ("/bin/echo", "success failure"),

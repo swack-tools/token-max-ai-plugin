@@ -77,25 +77,25 @@ def wait_event(state, kind, payload):
         state.pop("call", None)
         raw = payload.get("input") or payload.get("arguments") or ""
         if not isinstance(raw, str):
-            return
+            return None
         if payload.get("name") == "wait" and previous:
             try:
                 args = json.loads(raw)
             except ValueError:
-                return
+                return None
             if isinstance(args, dict) and args.get("cell_id") == previous[0]:
                 return ("premature", *previous[1:])
         if payload.get("name") != "exec" or not payload.get("call_id"):
-            return
+            return None
         outer = re.match(r'^\s*//\s*@exec:\s*(\{[^\n]*\})', raw)
         if not outer:
-            return
+            return None
         try:
             timeout = json.loads(outer[1]).get("yield_time_ms")
         except ValueError:
-            return
+            return None
         if not isinstance(timeout, (int, float)) or not 0 < timeout <= 2500:
-            return
+            return None
         body = raw[outer.end():]
         waits = re.findall(r'write_stdin\s*\(\s*\{([^{}]+)\}', body)
         if waits and "exec_command" not in body and all(
@@ -105,7 +105,7 @@ def wait_event(state, kind, payload):
             state["call"] = payload["call_id"]
     elif kind in ("function_call_output", "custom_tool_call_output"):
         if state.pop("call", None) != payload.get("call_id") or not payload.get("call_id"):
-            return
+            return None
         value = payload.get("output")
         if isinstance(value, str):
             match = re.fullmatch(r"Script running with cell ID (\S+)\nWall time "
@@ -119,3 +119,4 @@ def wait_event(state, kind, payload):
     elif kind == "compacted":
         # The running cell survives compaction. Only its matching resume counts.
         state.pop("call", None)
+    return None
