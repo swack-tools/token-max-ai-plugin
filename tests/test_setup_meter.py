@@ -98,6 +98,9 @@ class SetupMeterTests(unittest.TestCase):
             (self.base / "focus.py").read_text(),
             (self.setup.SRC.parent / "skills/token-focus/scripts/focus.py").read_text(),
         )
+        for script in ("focus_work.py", "focus_signals.py", "focus_recovery.py", "focus_monitor.py"):
+            self.assertEqual((self.base / script).read_bytes(),
+                             (self.setup.SRC.parent / "skills/token-focus/scripts" / script).read_bytes())
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0], ("/bin/zsh", self.base / "MenuBar/build.sh"))
         self.assertEqual(calls[1][0], self.py)

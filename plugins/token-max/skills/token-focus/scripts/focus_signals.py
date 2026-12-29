@@ -4,45 +4,138 @@ import hashlib
 
 def expire(state, now):
     cutoff = now - 3600
-    for field in ("lines", "buckets"):
+    for field in ("lines", "buckets", "detail", "resets"):
         state[field] = {k:v for k,v in state.get(field, {}).items()
-                        if (v if field == "lines" else int(k)+60) > cutoff}
+                        if (v if field in ("lines", "resets") else int(k)+60) > cutoff}
+    if "before" in state:
+        state["before"] = {k:1 for k in state["before"] if k in state["lines"]}
 
 
 def bucket(state, t):
     return state.setdefault("buckets", {}).setdefault(str(int(t)//60*60), [0]*7)
 
 
+def _add(state, t, **values):
+    values_by_minute = state.setdefault("detail", {}).setdefault(str(int(t)//60*60), {})
+    for name, amount in values.items():
+        values_by_minute[name] = values_by_minute.get(name, 0) + amount
+
+
+def _usage(value):
+    if isinstance(value, dict):
+        i, c, o = (value.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens"))
+        if all(type(n) is int for n in (i, c, o)) and 0 <= c <= i and o >= 0:
+            return i-c, o, i
+    return None
+
+
+def compacted(state, t, payload):
+    """The embedded summary is separate from the next two ordinary requests."""
+    rid = payload.get("compaction_response_id")
+    unique = isinstance(rid, str) and bool(rid)
+    identity = rid if unique else str(payload.get("window_id") or t)
+    window = hashlib.sha256(identity.encode()).hexdigest()[:24]
+    resets = state.setdefault("resets", {})
+    if window in resets:
+        return
+    resets[window] = t
+    if len(resets) > 256:
+        del resets[next(iter(resets))]
+    state.update(window=window, reset_at=t, after=2, before=dict.fromkeys(state.get("lines", {}), 1))
+    state.pop("current", None)
+    _add(state, t, resets=1)
+    latest = payload.get("latest_token_usage_record")
+    if unique and isinstance(latest, dict) and latest.get("response_id") == rid:
+        usage = _usage(latest.get("usage"))
+        if usage:
+            _add(state, t, summaries=1, summary_input=usage[0], summary_output=usage[1])
+
+
+def recovery(state, now):
+    """Aggregate independent observations, never add them to usage totals."""
+    expire(state, now)
+    result = dict.fromkeys(("resets", "summaries", "summary_input", "summary_output",
+                            "first", "second", "first_count", "second_count",
+                            "cross", "early", "truncated"), 0)
+    for row in state["detail"].values():
+        for k in result:
+            result[k] += row.get(k, 0)
+    return result
+
+
+def observe(state, t, event_type, payload, since=None, previous=None):
+    """Process a single thread in log order. Never mix the two usage streams."""
+    kind = payload.get("type")
+    recent = since is None or t > since
+    if not recent and kind != "token_count":
+        return
+    if event_type == "compacted":
+        compacted(state, t, payload)
+    elif kind in ("function_call_output", "custom_tool_call_output"):
+        output(state, t, payload.get("output"))
+    elif kind == "token_count":
+        info = payload.get("info")
+        if not isinstance(info, dict):
+            return
+        total = info.get("total_token_usage")
+        count = total.get("total_tokens") if isinstance(total, dict) else None
+        usage = _usage(info.get("last_token_usage"))
+        if usage and type(count) is int and count > 0 and count != state.get("total"):
+            # A meter upgrade can start mid-file with just the old cumulative vector.
+            same = "total" not in state and previous == [
+                total.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens")]
+            state["total"] = count
+            if recent and not same:
+                request(state, t, usage[0], usage[2])
+
+
 def output(state, t, value):
+    if not isinstance(value, (str, list)):
+        return
     parts = [value] if isinstance(value, str) else [
         part.get("text", "") for part in value or [] if isinstance(part, dict)]
     row = bucket(state, t)
     seen = state.setdefault("lines", {})
     current = {}
-    size = 0
+    size = cross = 0
+    before = state.get("before", {})
+    truncated = False
     for part in parts:
         if not isinstance(part, str) or part.startswith("data:image/"):
             continue
+        truncated |= "Warning: truncated output" in part
         for line in part.splitlines():
             line = line.strip()
             if len(line) < 40 or len(line) > 8192:
                 continue
             key = hashlib.sha256(line.encode()).hexdigest()[:24]
-            if key in seen and t-seen[key] <= 3600:
+            if key in seen and 0 <= t-seen[key] <= 3600:
                 row[1] += len(line)
+                if key in before:
+                    cross += len(line)
             current[key] = t
             size += len(line)
     row[0] += size
     row[2] += int(size >= 4000)
+    if truncated or cross:
+        early = cross if 0 <= t-state.get("reset_at", t) < 300 else 0
+        _add(state, t, cross=cross, early=early, truncated=int(truncated))
+    for key in current:
+        before.pop(key, None)
     seen.update(current)
     if len(seen) > 4096:
         state["lines"] = dict(sorted(seen.items(), key=lambda item:item[1])[-3072:])
+        if before:
+            state["before"] = {k:1 for k in before if k in state["lines"]}
 
 
 def request(state, t, fresh, context):
     row = bucket(state, t)
+    state["current"] = [t, context]
     row[3] += 1
     if state.get("after", 0):
+        stage = "first" if state["after"] == 2 else "second"
+        _add(state, t, **{stage:fresh, stage+"_count":1})
         row[4] += fresh
         state["after"] -= 1
     if context >= 100000:
@@ -64,7 +157,7 @@ def hints(row):
     if large >= 8 or calls >= 100:
         result.append("Group independent checks with tm-focus verify")
     if high >= 5 or recovery >= 30000:
-        result.append("Save a checkpoint at the next safe boundary")
+        result.append("Inspect large inputs and recovery after compaction")
     return result
 
 
@@ -387,6 +480,9 @@ def rollout_evidence(state, payload):
                     state["catalog"] = match[1]
             if role == "user" and "AGENTS.md instructions" in text and "Default to observeJobs" in text:
                 state["policy"] = True
+            if (role == "user" and "AGENTS.md instructions" in text
+                    and "tm-focus ranges KEY" in text and "tm-focus compare BASELINE" in text):
+                state["recovery_policy"] = True
     elif payload.get("type") in ("function_call_output", "custom_tool_call_output"):
         output = payload.get("output")
         if isinstance(output, str):

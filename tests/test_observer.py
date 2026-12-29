@@ -76,6 +76,10 @@ class Observer(unittest.TestCase):
         rollout_evidence(state, dict(role="user", content=[dict(
             text="AGENTS.md instructions · Default to observeJobs")]))
         self.assertTrue(state["policy"])
+        self.assertNotIn("recovery_policy", state)
+        rollout_evidence(state, dict(role="user", content=[dict(
+            text="AGENTS.md instructions · tm-focus ranges KEY · tm-focus compare BASELINE")]))
+        self.assertTrue(state["recovery_policy"])
         self.assertNotIn("runtime", state)
         rollout_evidence(state, dict(type="custom_tool_call_output",
                                      output="Output:\nprkit 0.7.2 (Token Max) · Made by swack-tools\n"))

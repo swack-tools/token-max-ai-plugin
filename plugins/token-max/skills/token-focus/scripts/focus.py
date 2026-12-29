@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sqlite3
+import sys
 
 ROOT = Path.home() / ".local/share/token-max-meter"
 LIMIT = 1024 * 1024
@@ -81,6 +82,33 @@ def excerpt(path, start, end, match, radius):
     return full, dict(start=start, through=start+text.count("\n")-1, lines=len(lines), text=text)
 
 
+def advisory():
+    try:
+        import focus_meter
+        hint = focus_meter.checkpoint_hint()
+        if hint:
+            print(hint, file=sys.stderr)
+    except (ImportError, OSError, sqlite3.Error):
+        pass  # Optional local meter.
+
+
+def emit_page(result):
+    """Check the actual writes before allowing a tracked page to commit."""
+    data = json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n"
+    # TextIOWrapper can silently drop a write to a full pipe in Python's -u mode.
+    stream = getattr(sys.stdout, "buffer", None)
+    if stream is None:
+        stream = sys.stdout
+    else:
+        data = data.encode("utf-8")
+    while data:
+        written = stream.write(data)
+        if not written or written < 0 or written > len(data):
+            raise OSError("Could not deliver the full page. Retry the same selection.")
+        data = data[written:]
+    stream.flush()
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="op", required=True)
@@ -99,6 +127,8 @@ def main():
         p.add_argument("--radius", type=int, default=12)
     import focus_work
     focus_work.add_commands(sub)
+    import focus_recovery
+    focus_recovery.commands(sub)
     import focus_monitor
     focus_monitor.add_command(sub)
     plan = sub.add_parser("wait-plan", help="Budget sequential waits in concurrent lanes")
@@ -114,6 +144,7 @@ def main():
     follow.add_argument("--limit-ms", type=int, help="Remaining authorization or host cap")
     a = parser.parse_args()
     installed = Path(__file__).resolve().parent == ROOT.resolve()
+    work_root = ROOT if installed else ROOT.with_name("token-max-focus")
     try:
         if a.op == "continue-cell":
             print(json.dumps(focus_monitor.continuation(a.cell_id, a.budget_ms, a.limit_ms)))
@@ -127,20 +158,29 @@ def main():
         if a.op == "monitor":
             raise SystemExit(focus_monitor.run(a))
         if a.op in ("delta", "resume", "checkpoint", "verify"):
-            work_root = ROOT if installed else ROOT.with_name("token-max-focus")
             raise SystemExit(focus_work.run(a, work_root, installed))
         if a.op == "status":
             if not installed:
                 parser.error("Use the optional meter installation for status.")
             import focus_meter
             print(focus_meter.status())
+            advisory()
             report = ROOT / "signals.txt"
             if report.is_file():
                 import time
                 if 0 <= time.time() - report.stat().st_mtime < 300:
                     print(report.read_text()[:1200])
             return
-        if a.op == "search":
+        if a.op == "ranges":
+            with focus_recovery.ranges(a, work_root) as page:
+                emit_page(page)
+            if installed:
+                advisory()
+            return
+        if a.op == "compare":
+            full = ""
+            result = focus_recovery.compare(a, work_root)
+        elif a.op == "search":
             if a.offset < 0 or not a.literal:
                 parser.error("Provide a literal and nonnegative offset.")
             full, result = search(a.path, a.literal, a.offset)
@@ -152,6 +192,8 @@ def main():
         parser.error(str(e))
     payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
     print(payload, flush=True)
+    if installed and a.op in ("read", "search"):
+        advisory()
     if full and installed:
         try:
             import focus_meter

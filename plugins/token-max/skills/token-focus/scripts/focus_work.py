@@ -12,6 +12,8 @@ import time
 LIMIT = 1024 * 1024
 PREVIEW = 2400
 FIELDS = ("goal", "helpers", "decisions", "completed", "evidence", "risks", "next", "gates")
+IDENTITIES = ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODEX_THREAD_ID",
+              "CODEX_SESSION_ID")
 
 
 def digest(data):
@@ -19,15 +21,20 @@ def digest(data):
 
 
 def scope(key):
-    identity = next((os.environ[k] for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID",
-                    "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID") if os.getenv(k)), "")
+    identity = next((os.environ[k] for k in IDENTITIES if os.getenv(k, "").strip()), "")
     return digest(json.dumps([identity, str(Path.cwd()), key]).encode())
 
 
 def add_commands(sub):
+    import focus_recovery
     for op in ("delta", "checkpoint", "resume", "verify"):
         cmd = sub.add_parser(op)
         cmd.add_argument("key")
+        if op in ("checkpoint", "resume"):
+            focus_recovery.options(cmd)
+        if op == "checkpoint":
+            cmd.add_argument("--file", type=Path, action="append", default=[],
+                             help="Pin a nonsensitive text file as historical evidence")
         if op == "delta":
             cmd.add_argument("path", type=Path)
         if op == "verify":
@@ -107,9 +114,19 @@ def verify(folder, commands, previous):
 
 def run(args, root, installed):
     import fcntl
+    import focus_recovery
     folder = root / "work" / scope(args.key)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     pointer = folder / ("checkpoint" if args.op == "resume" else args.op)
+    if args.op in ("checkpoint", "resume"):
+        client = focus_recovery.profile(args)["client"]
+        if client or args.reviewer != "work":
+            key = json.dumps([client, args.reviewer]).encode()
+            pointer = folder / ("checkpoint-" + digest(key))
+    legacy = (args.op == "resume" and args.reviewer == "work" and not pointer.exists()
+              and (folder / "checkpoint").is_file())
+    if legacy:
+        pointer = folder / "checkpoint"
     with (folder / (pointer.name + ".lock")).open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -119,7 +136,24 @@ def run(args, root, installed):
         if args.op == "resume":
             if not previous:
                 raise ValueError("No checkpoint for this key, session and directory.")
-            print(previous.read_text())
+            raw = previous.read_bytes()
+            if digest(raw) != previous.name:
+                raise ValueError("Checkpoint integrity check failed.")
+            note = json.loads(raw)
+            if legacy:
+                if not isinstance(note, dict) or set(note) != set(FIELDS):
+                    raise ValueError("Only untracked notes can use the legacy checkpoint path.")
+                print("Legacy checkpoint has no client label. Verify ownership and save a new checkpoint.",
+                      file=sys.stderr)
+            if "sources" in note:
+                note["sources"] = focus_recovery.resume(args, root, note["sources"])
+            else:
+                if client:
+                    with focus_recovery.ledger(root, args) as book:
+                        focus_recovery.clear_context(book)
+                if args.revision or args.base:
+                    note["sources"] = dict(same_scope=False, files=[], action="Untracked checkpoint. Revalidate.")
+            print(json.dumps(note, ensure_ascii=False))
             return 0
         code = 0
         if args.op == "verify":
@@ -132,6 +166,8 @@ def run(args, root, installed):
             if not isinstance(note, dict) or set(note) != set(FIELDS) or not all(
                     isinstance(v, str) and v.strip() for v in note.values()):
                 raise ValueError("Supply nonempty text fields: " + ", ".join(FIELDS))
+            if args.file or args.revision or args.base or args.reviewer != "work":
+                note["sources"] = focus_recovery.capture(args, root)
             path = snapshot(folder, json.dumps(note, ensure_ascii=False, indent=2).encode())
             result = dict(saved=True)
         else:
@@ -151,10 +187,13 @@ def run(args, root, installed):
         os.replace(tmp, pointer)
         payload = json.dumps(result, ensure_ascii=False)
         print(payload, flush=True)
-        if args.op == "delta" and installed and full:
+        if installed and (args.op == "checkpoint" or (args.op == "delta" and full)):
             try:
                 import focus_meter
-                focus_meter.record("read", full, payload)
+                if args.op == "checkpoint":
+                    focus_meter.checkpoint_hint()  # A completed checkpoint needs no reminder.
+                else:
+                    focus_meter.record("read", full, payload)
             except Exception:
                 pass  # Telemetry must never change the command result.
         return code
