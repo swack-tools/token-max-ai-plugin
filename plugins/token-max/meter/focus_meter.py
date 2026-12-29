@@ -1,4 +1,4 @@
-import os, re, sqlite3, time
+import json, os, re, sqlite3, time
 from contextlib import closing
 import meter
 
@@ -44,6 +44,54 @@ def record(op, full, payload):
                       (row.lastrowid,client,sid,meter.key(payload)))
 
 
+def checkpoint_hint():
+    """Claim a single advisory for this thread and window. Never start a job."""
+    client, sid = identity()
+    if client != "Codex" or not sid:
+        return
+    try:
+        with closing(sqlite3.connect((meter.B/"counts.db").as_uri()+"?mode=rw",
+                                     uri=True,timeout=.15)) as d, d:
+            row = d.execute("select data,notified from focus_health where sid=?", (sid,)).fetchone()
+            if not row:
+                return
+            state = json.loads(row[0])
+            window = state.get("window", "initial")
+            stamp, tokens = state.get("current", (0, 0))
+            if row[1] == window or tokens < 100000 or not 0 <= time.time()-stamp < 300:
+                return
+            claimed = d.execute("""update focus_health set notified=?
+                where sid=? and data=? and notified is ?""", (window, sid, row[0], row[1])).rowcount
+        if claimed:
+            return "Input ≥100k. At the next safe boundary use tm-focus checkpoint with revision, evidence and next unread spans. Keep all checks and reviews."
+    except (sqlite3.Error, ValueError, TypeError, AttributeError, OSError):
+        return
+
+
+def recovery_status(d, now):
+    client, sid = identity()
+    if client != "Codex" or not sid:
+        return []
+    try:
+        row = d.execute("select data from focus_health where sid=? and t>?", (sid, now-3600)).fetchone()
+        if not row:
+            return []
+        signals = meter._focus_module()
+        state = json.loads(row[0])
+        detail = signals.recovery(state, now)
+        repeated = signals.summarize(state, now)[1]
+        return [
+            "This Codex thread · past hour · overlapping diagnostics, do not sum",
+            "Summaries {summaries}/{resets} matched · {summary_input:,} fresh · {summary_output:,} output".format(**detail),
+            "After reset · first {first:,} fresh ({first_count}) · second {second:,} fresh ({second_count})".format(**detail),
+            f"Repeated characters {repeated:,} · " +
+            "{cross:,} across reset ({early:,} within 5 min, {later:,} later) · {truncated} truncation markers".format(
+                later=detail["cross"]-detail["early"], **detail),
+        ]
+    except (sqlite3.Error, ValueError, TypeError, AttributeError, OSError, ImportError, KeyError):
+        return []
+
+
 def status():
     with closing(sqlite3.connect((meter.B/"counts.db").as_uri()+"?mode=ro",uri=True)) as d:
         since = int(time.time())-3600
@@ -53,8 +101,7 @@ def status():
           sum(coalesce(changed,0)),sum(coalesce(idle,0))
           from usage left join loss using(id) where t>? group by client""",(since,)):
             lines.append(f"{a} · {i-c:,} fresh · {c/max(i,1):.1%} cached · {big} inputs ≥100k · {n} cache drops ({vol:,} tokens, {switch} model changes, {gap} long gaps)")
-            if big:
-                lines.append("Batch related work. Use a brief handoff at the next task boundary.")
             if n:
                 lines.append("Check model changes, idle periods and unstable prefixes before adjusting cache settings.")
+        lines.extend(recovery_status(d, since + 3600))
         return "\n".join(lines)

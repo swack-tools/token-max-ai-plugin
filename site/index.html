@@ -30,7 +30,7 @@
 <a href="#privacy-and-scope">11 Privacy &amp; scope</a>
 <a href="#development-and-removal">Maintenance &amp; removal</a>
 <a href="#troubleshooting">Troubleshooting</a>
-<a href="#hosting">12 Pages &amp; releases</a></nav><div class="sidebar-note"><span class="status-dot" aria-hidden="true"></span>Token Max 0.7.5<br>No hooks · No notifications</div></aside>
+<a href="#hosting">12 Pages &amp; releases</a></nav><div class="sidebar-note"><span class="status-dot" aria-hidden="true"></span>Token Max 0.7.6<br>No hooks · No notifications</div></aside>
 <main id="main"><section class="intro" id="overview"><p class="eyebrow">Token Audit · Token Focus · PR Kit · Menu Bar App</p><h1>Evidence before<br><em>optimization</em></h1><p class="lede">Use fewer tokens in Claude, Codex, and Antigravity.<br>Keep your tools private, silent, and easy to verify.</p>
 <p>Token Max bundles <strong>eight skills</strong>, the local <code>prkit</code> command-line tool, and an optional silent macOS menu bar viewer. It checks instruction bloat, repeated reads, oversized logs, and cache drops without installing runtime hooks or sending notification banners.</p>
 <div class="quick-links"><a class="button-link" href="#install-and-run">Install Token Max</a><a class="button-link secondary" href="#menubar">See menu bar app</a><a class="button-link secondary" href="review.html">Read benchmarks ↗</a></div>
@@ -108,6 +108,8 @@ tm-focus read src/router.py --match 'def dispatch_job' --radius 12
 tm-focus read src/router.py --start 30 --end 80
 tm-focus monitor --seconds 300 JOB -- PROGRAM ARG
 tm-focus delta tests results.log
+tm-focus ranges task --revision REV --range source.py 10 40 --range source.py 35 60
+tm-focus compare baseline.log first.log second.log
 tm-focus verify tests --check '["python3","-m","unittest"]'
 tm-focus checkpoint task &lt; checkpoint.json
 tm-focus resume task
@@ -124,7 +126,8 @@ tm-focus status</code></pre>
 <ul>
 <li><strong>Right-size reads:</strong> read <code>&lt;250</code>-line multi-edit files once in full instead of taking overlapping slices; on <code>&gt;=250</code>-line files, search first and read non-overlapping ranges rather than truncating whole-file <code>cat</code>.</li>
 <li><strong>Use one blocking wait:</strong> wait with <code>prkit watch</code> (or a single shell sleep loop) instead of <code>5–25s</code> polling turns that inflate context into repeated compactions.</li>
-<li><strong>Checkpoint before big model switches:</strong> save a concise handoff around <code>150k–200k</code> context tokens in multi-model workflows (Plan ↔ Execute) so model switches do not resend <code>350k+</code> uncached tokens.</li>
+<li><strong>Prepare around 100k input tokens.</strong> Save a checkpoint at a safe boundary. Attach file hashes and displayed ranges with <code>--revision REV --file FILE</code>. Recheck live state on resume.</li>
+<li><strong>Read each requested line.</strong> <code>tm-focus ranges</code> combines overlaps within a request. Track each reviewer separately. Compare each experiment with a fixed baseline and run all checks.</li>
 </ul>
 </section>
 <section id="pr-kit"><h2><span class="section-number">04.</span> PR Kit: one PR, one observer</h2>

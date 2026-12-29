@@ -53,7 +53,7 @@ Use ~/.local/bin/tm-focus in any repo. The shared token-focus skill explains sea
 - Scoped searches compare the complete matching ripgrep lines including filename and line number with ranked file counts. Oversized searches fail with advice to narrow scope. A search that returns no matches has no full-output baseline.
 - Each tool compares offline o200k tokens. For 15 minutes after the first measured baseline, identical content in the same session is charged for further output only. Without a session ID the fallback grouping uses the harness or a shared unknown bucket. A time window can split a chain. Changed content can start a new baseline. These comparisons measure output size only. A narrower alternative might already have been used.
 - Fresh input excludes cache reads and includes reported writes. A cache drop is a request with ≥20k input and zero reported cache reads following a cache hit in the same log. Model switches and gaps of 15 minutes or more are clues and can overlap. Antigravity discovery times cannot establish gaps. Branches, concurrent activity, and missing fields can distort these signals. Detection begins after installation with the first observed pair. Large requests are those with ≥100k input. Cache hits and context signals add no savings to the numerator.
-- Use status sparingly for hourly totals across local sessions. Prefer a stable instruction prefix and related work in the same session. Read `<250`-line multi-edit files once in full rather than in overlapping slices, use single blocking waits (`prkit watch`) instead of repeated polling turns, and preserve state in a concise handoff around `150k–200k` context tokens before multi-model switches or compaction. Never force a reset or generate traffic to keep caches warm.
+- At a safe boundary around 100k input tokens, preserve a concise handoff. Keep related work together and leave model and compaction settings alone. Never force a reset or keep a cache warm with extra traffic.
 
 The collector runs silently. Only the menu bar and explicit command-line reports display usage.
 PR Kit compares normalized full PR snapshots with emitted JSON, including individual watch polls. Its read comparator uses selected text before numbering. Continuation pages count against the reduction. The menu bar defaults to `24h` and tracks whichever period you select (`1h`, `24h`, or `All`). Hover over any **By skill** row to pop out a floating per-harness breakdown card without stealing window focus; scrolling immediately dismisses it. Click Guide for these notes.
@@ -67,6 +67,28 @@ Use `tm-focus verify KEY --check '["python3","-m","unittest"]'` for independent 
 For `tm-focus checkpoint KEY`, send a JSON object up to 8 KiB on standard input. Use nonempty text fields for `goal`, `helpers`, `decisions`, `completed`, `evidence`, `risks`, `next`, and `gates`. Use `tm-focus resume KEY` to retrieve it. Keep keys unique in a shared directory if no session ID exists.
 
 The installed commands keep private files in `~/.local/share/token-max-meter/work`. Standalone commands use `~/.local/share/token-max-focus/work`. Resume with the same command installation. Files remain until you remove them. Exclude secrets. No evidence goes into the distribution. A local collector can use `focus_signals.py` to track repeated lines, request bursts, and fresh input after compaction. The optional status summary expires in five minutes. Treat the signals as inspection prompts. Preserve tests, CI, evidence, and independent review.
+
+### Prepare for compaction
+
+In a session with an ID, use an immutable revision and a stable task key. Pass the actual base and a separate reviewer ID for each review. The tools never infer a Git revision or treat a checkpoint as approval.
+
+```sh
+tm-focus ranges task --revision REV --base BASE --reviewer ID --range source.py 10 40 --range source.py 35 60
+tm-focus checkpoint task --revision REV --base BASE --reviewer ID --file source.py < note.json
+tm-focus resume task --revision REV --base BASE --reviewer ID
+tm-focus compare baseline.log first.log second.log
+```
+
+- Ranges combine inclusive requests per file. Follow `--cursor NEXT` with the same arguments until `next` is null. Each page budgets 5,000 characters for numbered lines. Split plans that exceed 64 ranges or 12 files. Use compact-read for oversized lines and files. A cursor binds file bytes, scope, and requested spans.
+- Add `--context TURN-RESET` only when you can identify a single turn and context. The private ledger keeps paths, labels, file hashes, displayed ranges, pending ranges, and recent overlap. It retains up to 64 files and 128 displayed spans per file. Overlap measures potential repetition. Every requested line remains available. Never use overlap to skip review.
+- Keep observer IDs, ownership, authority, evidence paths, blockers and next unchecked steps in the note. Repeat `--file` up to 12 times. Resume verifies the snapshot and checks file bytes again. Treat displayed ranges as historical. Scope mismatches or changed files invalidate coverage. Refresh live jobs, head, base, tests, and reviews. Keep independent reviewers separate.
+- Compare up to 12 saved variants to one fixed baseline. This command saves private snapshots and runs no tests. Run all checks for each variant, including identical results. Read full JSON Lines diffs when the shared preview runs out. Each edit gives the zero-based start and exclusive stop in the baseline, removed lines, and replacement lines. Apply edits in reverse order. Line endings and whitespace survive. Large comparisons can use one full replacement.
+
+### Recovery signals
+
+The optional meter observes local Codex events during its regular scan. It keeps per-thread counters and short-lived line hashes in the private database. After a recent input of at least 100k tokens, the next installed read, search, ranges or status command can print one checkpoint hint on standard error per observed context. It never forces a reset or starts a model call.
+
+Use `tm-focus status` at a task boundary. The thread section covers the past hour in minute buckets. Summary input excludes cached tokens and requires a matching response ID. Missing matches leave the summary count incomplete. First and second fresh inputs come from distinct ordinary requests after a reset. Repeated characters use trimmed lines of 40 to 8,192 characters across results. The cross-reset subset splits at five minutes. These counts can include necessary review, changed whitespace, and truncated results. Never add them to usage totals or interpret them as savings.
 
 ## Monitor
 

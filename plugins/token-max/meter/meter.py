@@ -2,6 +2,7 @@
 import argparse, datetime, fcntl, hashlib, json, os, re, sqlite3, stat, time
 from pathlib import Path
 from contextlib import closing
+from functools import lru_cache
 from wire import fields
 
 os.umask(0o077)
@@ -2249,6 +2250,7 @@ def connect():
  create trigger if not exists adjust after update on usage begin update cumulative set tokens=tokens+new.i+new.o-old.i-old.o; end;
  create table if not exists models(id blob primary key,model text);
  create table if not exists contexts(sid blob,t integer,model text,primary key(sid,t));
+ create table if not exists focus_health(sid blob primary key,t integer,data text,notified text);
  create table if not exists attribution(pair integer primary key,client text,sid blob,digest blob);
  create index if not exists pairtime on pairs(t);
  create index if not exists hashes on attribution(digest);
@@ -2370,7 +2372,28 @@ def event(d, id, t, a, p, i, c, o, model=None, state=None):
     )
 
 
-def logs(d, path, a, s, start, emit_usage=True):
+@lru_cache(maxsize=1)
+def _focus_module():
+    # Both the packaged meter and a checkout can be used without a plugin install.
+    import importlib.util
+    path = Path(__file__).with_name("focus_signals.py")
+    if not path.is_file():
+        path = path.parent.parent / "skills/token-focus/scripts/focus_signals.py"
+    spec = importlib.util.spec_from_file_location("focus_signals", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _focus_state(d, sid, now, pos):
+    signals = _focus_module()
+    row = pos and d.execute("select data from focus_health where sid=?", (sid,)).fetchone()
+    state = json.loads(row[0]) if row else {}
+    signals.expire(state, now)
+    return signals, state
+
+
+def logs(d, path, a, s, start, emit_usage=True, observed_at=None):
     raw_sid = path.stem[-36:]
     sid = key((a, raw_sid))
     cwd = None
@@ -2383,6 +2406,14 @@ def logs(d, path, a, s, start, emit_usage=True):
         if pos > size:
             s.clear()
             pos = 0
+        signals = None
+        if a == "Codex" and emit_usage and observed_at is not None:
+            try:
+                signals, health = _focus_state(d, sid, observed_at, pos)
+                if "focus_window" in s:
+                    health.setdefault("window", s["focus_window"])
+            except (ValueError, TypeError, AttributeError, ImportError, OSError, sqlite3.Error):
+                s["focus_errors"] = s.get("focus_errors", 0) + 1
         if pos > 0:
             # Bounded O(1) context recovery: read at most one checkpointed working-directory line
             # and up to 32 checkpointed store() lines (stored only as byte offsets)
@@ -2517,6 +2548,7 @@ def logs(d, path, a, s, start, emit_usage=True):
             s["pos"] = f.tell()
             if a == "Codex" and not (
                 b"token_count" in line
+                or b'"compacted"' in line
                 or b"token_usage_record" in line
                 or b'"turn_context"' in line
                 or b'"session_meta"' in line
@@ -2540,6 +2572,11 @@ def logs(d, path, a, s, start, emit_usage=True):
                 t = int(datetime.datetime.fromisoformat(ts).timestamp())
                 if a == "Codex":
                     x = row.get("payload") or {}
+                    if signals and observed_at - 3600 < t <= observed_at and isinstance(x, dict):
+                        try:
+                            signals.observe(health, t, row.get("type"), x)
+                        except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
+                            s["focus_errors"] = s.get("focus_errors", 0) + 1
                     if row.get("type") in ("turn_context", "session_meta"):
                         if isinstance(x.get("cwd"), str):
                             cwd = x["cwd"]
@@ -2749,6 +2786,14 @@ def logs(d, path, a, s, start, emit_usage=True):
                                         )
             except (ValueError, KeyError, TypeError, AttributeError):
                 s["bad"] = s.get("bad", 0) + 1
+
+
+    if signals:
+        if "window" in health:
+            s["focus_window"] = health["window"]
+        d.execute("""insert into focus_health(sid,t,data) values(?,?,?)
+                     on conflict(sid) do update set t=excluded.t,data=excluded.data""",
+                  (sid, observed_at, json.dumps(health, separators=(",", ":"))))
 
 
 def ag(d, path, s, start, now, emit_usage=True):
@@ -2990,7 +3035,7 @@ def scan(d, now):
                 if a == "Antigravity":
                     ag(d, path, s, m["start"], now)
                 else:
-                    logs(d, path, a, s, m["until"])
+                    logs(d, path, a, s, m["until"], observed_at=now)
                 s["mt"] = mt
                 put(d, k, s)
         except FileNotFoundError:
@@ -3001,6 +3046,8 @@ def scan(d, now):
     m.update(last=now, seed=True, errors=errors, retry=retry)
     with d:
         put(d, "settings", m)
+        d.execute("delete from focus_health where t<=? and notified is null", (now - 3600,))
+        d.execute("update focus_health set t=0,data='{}' where t>0 and t<=?", (now - 3600,))
         d.execute(
             "insert or replace into heartbeat(rowid,last) values(1,?)", (m["last"],)
         )

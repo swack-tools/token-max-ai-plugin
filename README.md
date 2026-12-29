@@ -143,7 +143,8 @@ Use `tm-focus` (installed by `setup_meter.py`) for metered lookups, or run `pyth
 - **Compare validation runs.** Use `tm-focus delta KEY FILE` for changed lines, `verify` for independent checks, and `checkpoint` and `resume` to preserve handoffs. These opt-in commands retain private snapshots and logs. See [storage and limits](plugins/token-max/meter/README.md#validation-evidence).
 - **Right-size reads.** Read `<250`-line files once in full when making several edits; on `>=250`-line files, search first and read non-overlapping slices instead of truncating `cat`.
 - **Use one blocking wait.** Wait with `prkit watch` (or one bounded loop) rather than polling logs every few seconds across chat turns.
-- **Checkpoint before big model switches.** Save a short handoff note and start fresh around `150k–200k` context tokens in multi-model workflows so model switches do not resend `350k+` uncached tokens.
+- **Prepare for compaction.** Around 100k input tokens, save a checkpoint at the next safe boundary. Keep the current model and compaction settings. Pin the revision, files, and next unchecked step. On resume, verify changing state.
+- **Plan reads.** Use `tm-focus ranges` to combine overlapping line ranges within a request. It always returns the requested text across pages. Give independent reviewers separate keys. Use `tm-focus compare BASELINE VARIANT...` to compare each saved run to one baseline. Run every required check for every variant.
 
 ## PR Kit
 

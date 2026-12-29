@@ -1,0 +1,284 @@
+"""Local read planning. Never suppress a requested excerpt or run a baseline."""
+import difflib
+import fcntl
+import json
+import os
+from pathlib import Path
+import tempfile
+from contextlib import contextmanager
+
+from focus_work import IDENTITIES, LIMIT, PREVIEW, digest, scope, snapshot
+
+PAGE = 5000
+MAX_FILES = 12
+MAX_RANGES = 64
+MAX_SPANS = 128
+
+
+def options(parser):
+    parser.add_argument("--revision", help="Immutable source revision")
+    parser.add_argument("--base", help="Base revision for a comparison or review")
+    parser.add_argument("--reviewer", default="work", help="Separate each reviewer's evidence")
+
+
+def commands(sub):
+    p = sub.add_parser("ranges", help="Read a union of literal line ranges and record displayed spans")
+    p.add_argument("key")
+    p.add_argument("--range", nargs=3, action="append", required=True,
+                   metavar=("FILE", "START", "END"))
+    p.add_argument("--cursor", help="Continue a previous page of this exact selection")
+    options(p)
+    p.add_argument("--context", help="Unique turn and context label for measuring overlap only")
+    p = sub.add_parser("compare", help="Compare each file to the same explicit baseline")
+    p.add_argument("baseline", type=Path)
+    p.add_argument("variants", type=Path, nargs="+")
+
+
+def require_session():
+    if not any(os.getenv(k, "").strip() for k in IDENTITIES):
+        raise ValueError("Tracked reads need a session ID. Use read for untracked access.")
+
+
+def label(value):
+    if value is not None and (not value.strip() or len(value.encode()) > 256):
+        raise ValueError("Use a nonempty label of at most 256 bytes.")
+    return value
+
+
+def profile(args):
+    label(args.key)
+    return dict(revision=label(args.revision), base=label(args.base), reviewer=label(args.reviewer),
+                client=next((k.split("_")[0] for k in IDENTITIES if os.getenv(k, "").strip()), None))
+
+
+def _path(path):
+    # Keep the requested name to detect changed symlink targets on resume.
+    return str(Path(path).absolute())
+
+
+def _read(path):
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError(f"Expected a regular file: {path}")
+    with path.open("rb") as stream:
+        data = stream.read(LIMIT+1)
+    if len(data) > LIMIT or b"\0" in data:
+        raise ValueError(f"Use compact-read for large or binary inputs: {path}")
+    return data.decode("utf-8")
+
+
+def _merge(spans):
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1][1] = max(end, merged[-1][1])
+        else:
+            merged.append([start, end])
+    return merged
+
+
+def _pending(requested, displayed):
+    """Unseen parts of this plan, including pages after the current file."""
+    missing = []
+    for start, end in requested:
+        for lo, hi in displayed:
+            if lo > end:
+                break
+            if lo > start:
+                missing.append([start, lo - 1])
+            start = max(start, hi + 1)
+            if start > end:
+                break
+        if start <= end:
+            missing.append([start, end])
+    return missing
+
+
+@contextmanager
+def ledger(root, args):
+    require_session()
+    folder = root / "work" / scope(args.key)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = digest(json.dumps([profile(args)["client"], label(args.reviewer)]).encode())
+    path = folder / ("reads-" + key)
+    with (folder / ("lock-" + key)).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Read ledger busy. Retry after the current read.") from None
+        data = json.loads(path.read_text()) if path.exists() else {}
+        yield data
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False, mode="w") as tmp:
+            json.dump(data, tmp)
+        os.replace(tmp.name, path)
+
+
+def _selection(args):
+    if len(args.range) > MAX_RANGES:
+        raise ValueError("Split requests above 64 ranges.")
+    files = {}
+    for file, start, end in args.range:
+        file = _path(file)
+        start, end = int(start), int(end)
+        if start < 1 or end < start:
+            raise ValueError("Use inclusive, positive ranges.")
+        files.setdefault(file, []).append([start, end])
+    if len(files) > MAX_FILES:
+        raise ValueError("Split requests above 12 files.")
+    lines, plan = {}, {}
+    for name, spans in files.items():
+        text = _read(name)
+        lines[name] = text.splitlines(keepends=True)
+        merged = _merge(spans)
+        if merged[-1][1] > len(lines[name]):
+            raise ValueError(f"Range exceeds {len(lines[name])} lines in {name}.")
+        plan[name] = dict(sha256=digest(text.encode()), spans=merged)
+    return plan, lines
+
+
+def ranges(args, root):
+    require_session()
+    identity = profile(args)
+    if not identity["revision"]:
+        raise ValueError("Name the revision. Use read for untracked access.")
+    context = label(args.context)
+    plan, lines = _selection(args)
+    seed = json.dumps([scope(args.key), identity, context, plan]).encode()
+    start = 0
+    if args.cursor is not None:
+        start = int(args.cursor.partition("-")[0])
+        if start < 1 or args.cursor != _cursor(seed, start):
+            raise ValueError("Selection, file or scope changed. Restart without the cursor.")
+    result = dict(files=[], next=None, shadow_only=True)
+    with ledger(root, args) as book:
+        if book.get("scope") != identity or book.get("context") != context:
+            book.clear()
+            book.update(scope=identity, context=context, files={})
+        recorded = book["files"]
+        offset = size = 0
+        for name, entry in plan.items():
+            checksum = entry["sha256"]
+            prior = recorded.pop(name, {})
+            displayed = prior.get("displayed", []) if prior.get("sha256") == checksum else []
+            rows, shown, overlap = [], [], []
+            for lo, hi in entry["spans"]:
+                if offset + hi - lo + 1 <= start:
+                    offset += hi - lo + 1
+                    continue
+                for n in range(lo, hi+1):
+                    if offset < start:
+                        offset += 1
+                        continue
+                    line = lines[name][n-1]
+                    cost = len(json.dumps([n, line], ensure_ascii=False)) + 1
+                    if size + cost > PAGE:
+                        if not size:
+                            raise ValueError("Long line. Use compact-read.")
+                        result["next"] = _cursor(seed, offset)
+                        break
+                    size += cost
+                    offset += 1
+                    rows.append([n, line])
+                    shown.append([n, n])
+                    if context and any(a <= n <= b for a, b in displayed):
+                        overlap.append([n, n])
+                if result["next"]:
+                    break
+            recorded[name] = dict(sha256=checksum, displayed=_merge(displayed+shown)[-MAX_SPANS:],
+                                  last_overlap=_merge(overlap)[-MAX_SPANS:])
+            if rows:
+                result["files"].append(dict(path=name, sha256=checksum, rows=rows,
+                                            overlap=_merge(overlap), displayed=_merge(shown)))
+            if result["next"]:
+                break
+        if not size:
+            raise ValueError("Cursor outside selection.")
+        for name, entry in plan.items():
+            old = recorded.get(name, {})
+            if old.get("sha256") != entry["sha256"]:
+                old = recorded[name] = dict(sha256=entry["sha256"], displayed=[])
+            old["pending"] = _pending(entry["spans"], old["displayed"])
+        while len(recorded) > MAX_RANGES:
+            del recorded[next(iter(recorded))]
+    return result
+
+
+def _cursor(seed, n):
+    return str(n) + "-" + digest(seed + str(n).encode())
+
+
+def capture(args, root):
+    files = list(dict.fromkeys(_path(p) for p in args.file))
+    if len(files) > MAX_FILES:
+        raise ValueError("Choose at most 12 evidence files.")
+    identity = profile(args)
+    if not identity["revision"]:
+        raise ValueError("Provide the revision with a tracked checkpoint.")
+    saved = []
+    with ledger(root, args) as book:
+        tracked = book.get("files", {}) if book.get("scope") == identity else {}
+        for file in files:
+            sha = digest(_read(file).encode())
+            old = tracked.get(file, {})
+            if old.get("sha256") != sha:
+                old = {}
+            saved.append(dict(path=file, sha256=sha, displayed=old.get("displayed", []),
+                              pending=old.get("pending", [])))
+    return dict(scope=identity, files=saved)
+
+
+def resume(args, root, data):
+    current = profile(args)
+    same = current == data["scope"] and bool(current["revision"])
+    results = []
+    with ledger(root, args) as book:
+        # A resume never certifies that old text remains in the current context.
+        book.clear()
+        for item in data["files"]:
+            try:
+                sha = digest(_read(item["path"]).encode())
+                state = "same_bytes" if sha == item["sha256"] else "changed"
+            except (OSError, ValueError):
+                state = "unavailable"
+            valid = same and state == "same_bytes"
+            results.append(dict(path=item["path"], sha256=item["sha256"], state=state,
+                                previously_displayed=item["displayed"] if valid else [],
+                                pending=item.get("pending", []) if valid else []))
+    return dict(saved_scope=data["scope"], same_scope=same, files=results,
+                action="Historical only. Refresh live state, checks, ownership and review.")
+
+
+def compare(args, root):
+    if len(args.variants) > MAX_FILES:
+        raise ValueError("Compare up to 12 variants at a time.")
+    paths = [args.baseline, *args.variants]
+    if len({p.resolve() for p in paths}) != len(paths):
+        raise ValueError("Choose distinct baseline and variant paths.")
+    raw = [_read(p) for p in paths]
+    folder = root / "work" / "comparisons"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    evidence = [snapshot(folder, text.encode()) for text in raw]
+    a = raw[0].splitlines(keepends=True)
+    result = dict(baseline=str(paths[0]), evidence=str(evidence[0]), variants=[])
+    budget = PREVIEW
+    for path, value, saved in zip(paths[1:], raw[1:], evidence[1:]):
+        item = dict(path=str(path), evidence=str(saved), same_bytes=value == raw[0])
+        if not item["same_bytes"]:
+            b = value.splitlines(keepends=True)
+            # Bound worst-case matching work. A complete replacement is still lossless.
+            if len(a)*len(b) > 4000000:
+                edits = [(0, len(a), b)]
+            else:
+                matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
+                edits = [(i, j, b[k:l]) for tag, i, j, k, l in matcher.get_opcodes()
+                         if tag != "equal"]
+            # Exact newlines and trailing spaces survive JSON round trips.
+            body = "".join(json.dumps(dict(start=i, stop=j, removed=a[i:j], lines=lines), ensure_ascii=False)
+                           + "\n" for i, j, lines in edits)
+            diff = snapshot(folder, body.encode())
+            preview = body[:budget]
+            budget -= len(preview)
+            item.update(edits=len(edits), diff=str(diff), preview=preview,
+                        truncated=len(body) > len(preview))
+        result["variants"].append(item)
+    return result
