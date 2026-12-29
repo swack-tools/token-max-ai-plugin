@@ -37,6 +37,13 @@ def _usage(value):
     return None
 
 
+def _request_usage(info):
+    """A restore marker can carry a positive total with no new input or output."""
+    usage = _usage(info.get("last_token_usage")) if isinstance(info, dict) else None
+    # The third component includes cached input. Fully cached calls still count.
+    return usage if usage and any(usage) else None
+
+
 def compacted(state, t, payload):
     """The embedded summary is separate from the next two ordinary requests."""
     rid = payload.get("compaction_response_id")
@@ -88,7 +95,7 @@ def observe(state, t, event_type, payload, since=None, previous=None):
             return
         total = info.get("total_token_usage")
         count = total.get("total_tokens") if isinstance(total, dict) else None
-        usage = _usage(info.get("last_token_usage"))
+        usage = _request_usage(info)
         if usage and type(count) is int and count > 0 and count != state.get("total"):
             # A meter upgrade can start mid-file with just the old cumulative vector.
             same = "total" not in state and previous == [
@@ -231,9 +238,9 @@ def wait_event(state, kind, payload):
             if match and float(match[2]) < 3:
                 state["pending"] = [match[1], 0, 0]
     elif kind == "token_count" and "pending" in state:
-        usage = (payload.get("info") or {}).get("last_token_usage") or {}
-        state["pending"][1:] = [usage.get("input_tokens", 0) - usage.get("cached_input_tokens", 0),
-                                usage.get("output_tokens", 0)]
+        usage = _request_usage(payload.get("info"))
+        if usage:
+            state["pending"][1:] = usage[:2]
     elif kind == "compacted":
         # The running cell survives compaction. Only its matching resume counts.
         state.pop("call", None)
