@@ -153,7 +153,9 @@ def clear_context(book):
         item.pop("last_overlap", None)
 
 
+@contextmanager
 def ranges(args, root):
+    """Commit progress only when the caller successfully flushes this page."""
     require_session()
     identity = profile(args)
     if not identity["revision"]:
@@ -237,7 +239,7 @@ def ranges(args, root):
             if evict is None:
                 raise ValueError("Too many pending files. Finish earlier pages or use a new key.")
             del recorded[evict]
-    return result
+        yield result
 
 
 def _cursor(seed, n):

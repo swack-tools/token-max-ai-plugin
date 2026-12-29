@@ -92,6 +92,12 @@ def advisory():
         pass  # Optional local meter.
 
 
+def emit(result):
+    payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    print(payload, flush=True)
+    return payload
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="op", required=True)
@@ -154,9 +160,15 @@ def main():
                 if 0 <= time.time() - report.stat().st_mtime < 300:
                     print(report.read_text()[:1200])
             return
-        if a.op in ("compare", "ranges"):
+        if a.op == "ranges":
+            with focus_recovery.ranges(a, work_root) as page:
+                emit(page)
+            if installed:
+                advisory()
+            return
+        if a.op == "compare":
             full = ""
-            result = (focus_recovery.compare if a.op == "compare" else focus_recovery.ranges)(a, work_root)
+            result = focus_recovery.compare(a, work_root)
         elif a.op == "search":
             if a.offset < 0 or not a.literal:
                 parser.error("Provide a literal and nonnegative offset.")
@@ -167,9 +179,8 @@ def main():
             full, result = excerpt(a.path, a.start, a.end, a.match, a.radius)
     except (ValueError, OSError, ImportError, sqlite3.Error) as e:
         parser.error(str(e))
-    payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-    print(payload, flush=True)
-    if installed and a.op in ("read", "search", "ranges"):
+    payload = emit(result)
+    if installed and a.op in ("read", "search"):
         advisory()
     if full and installed:
         try:

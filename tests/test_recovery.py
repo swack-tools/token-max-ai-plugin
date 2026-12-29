@@ -164,6 +164,32 @@ class Reads(unittest.TestCase):
         pending = self.call("resume","task",*self.rev)["sources"]["files"][0]["pending"]
         self.assertTrue(not pending or pending[0][0]>end+1)
 
+    def test_failed_stdout_never_advances_read_history(self):
+        def broken_pipe(*args):
+            read_fd, write_fd = os.pipe()
+            os.close(read_fd)
+            with os.fdopen(write_fd, "wb") as dest:
+                result = subprocess.run([sys.executable, SCRIPTS/"focus.py", *args],
+                                        cwd=self.root, env=self.env, stdout=dest,
+                                        stderr=subprocess.PIPE, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+
+        self.source.write_bytes(b"abcdefghij\n"*500)
+        args = ["ranges","task",*self.ctx,"--range",self.source,"1","500"]
+        broken_pipe(*args)
+        self.assertFalse(list(self.root.rglob("reads-*")))
+        page = self.call(*args)
+        self.assertEqual(page["files"][0]["overlap"], [])
+        self.assertTrue(page["next"])
+        ledger, = self.root.rglob("reads-*")
+        before = ledger.read_bytes()
+        next_page = [*args, "--cursor", page["next"]]
+        broken_pipe(*next_page)
+        self.assertEqual(ledger.read_bytes(), before)
+        retried = self.call(*next_page)
+        self.assertEqual(retried["files"][0]["overlap"], [])
+        self.assertNotEqual(ledger.read_bytes(), before)
+
     def test_full_history_retains_low_lines_across_pages(self):
         self.source.write_bytes((b"x"*3000+b"\n")*2+b"y\n"*260)
         for first in (5, 133):
