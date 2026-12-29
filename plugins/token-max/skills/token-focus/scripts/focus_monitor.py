@@ -97,3 +97,16 @@ def run(args):
             print(json.dumps(dict(saved, snapshot=True)))
             return saved["exit_code"]
         return observe(folder, args, saved.get("state") if saved.get("state") in PENDING else None)
+
+
+def wait_plan(rounds, lanes):
+    """Each concurrent lane contains sequential waits in milliseconds."""
+    if not 1 <= rounds <= 100 or not lanes:
+        raise ValueError("Expected 1–100 rounds and at least one lane")
+    durations = [[int(x) for x in lane.split(",")] for lane in lanes]
+    if any(not 5000 <= ms <= 300000 for lane in durations for ms in lane):
+        raise ValueError("Use 5000–300000 ms per empty-input wait")
+    budget = rounds * max(map(sum, durations))
+    if budget > 86400000:
+        raise ValueError("Wait budget exceeds one day")
+    return {"inner_ms": budget, "yield_time_ms": budget + 10000}

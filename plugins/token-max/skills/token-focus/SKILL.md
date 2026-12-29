@@ -22,3 +22,31 @@ Respect repository rules and sensitive data. Tools use UTF-8 files up to 1 MiB a
 
 - Prefer completion events. In Codex, align the outer tool yield with the full inner wait plus headroom. For a 55,000 ms empty-input wait use at least 65,000 ms outside. Avoid a one-second yield followed by an immediate resume. If the host returns early, continue the same cell with a long wait. Never launch a duplicate. Inspect exits, errors, and changed output immediately.
 - Keep PR Kit for pull requests. For other stable, read-only status commands use the [monitor protocol](../../meter/README.md#monitor). Use one observer per immutable attempt across sessions. Keep monitoring through timeouts, compaction, and handoffs within authorization. Never rerun a build, mutation, or test as a probe. Preserve all evidence, tests, CI, independent reviews, and delivery gates.
+
+### Concurrent jobs
+
+For predictable commands, start with a 30-second inner launch wait and at least 40 seconds outside. Preserve interactive prompts and cancellation. For existing jobs, run `tm-focus wait-plan --rounds 6 55000 55000` for two parallel lanes. Each lane lists sequential waits separated by commas. Use the longest lane times the rounds plus at least ten seconds. Allow extra time for other work. Split at host limits. Resume the same cell with the remaining budget and headroom. After an empty return, double a short continuation wait up to the remaining authorized duration. Never delay handling output or failures.
+
+Use this Codex helper inside one exec cell for independent existing processes only. Pass unique numeric session IDs to `await observeJobs(ids)` with a 340000 ms outer yield for six rounds. Resume the cell after each event until all lanes return. Follow up on each pending job, including tool errors. Keep one observer per job and retain full evidence separately.
+
+```js
+async function observeJobs(ids) {
+  if (!ids.length || new Set(ids).size !== ids.length ||
+      !ids.every(Number.isSafeInteger)) throw Error("Check session IDs");
+  await Promise.all(ids.map(async session_id => {
+    try {
+      for (let round = 1; round <= 6; round++) {
+        const result = await tools.write_stdin({session_id, chars:"", yield_time_ms:55000});
+        if (result.exit_code != null || result.output || result.session_id !== session_id || round === 6) {
+          text({session_id, result});
+          await yield_control();
+          return;
+        }
+      }
+    } catch (error) {
+      text({session_id, error:String(error)});
+      await yield_control();
+    }
+  }));
+}
+```

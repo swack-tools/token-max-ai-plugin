@@ -85,3 +85,9 @@ The probe must exit zero and print exactly one ASCII state. It must finish withi
 | Probe timeout or elapsed window | 124 | Inspect the event. Fix a stalled probe or resume the window. |
 
 Use `tm-focus monitor JOB` for the last saved observation. A snapshot is historical. Verify live state before acting. Private logs and counters remain under `~/.local/share/token-max-focus/observers` until you remove them. The unchanged count measures quiet checks inside a single command. It cannot establish avoided model turns or subscription savings. The optional wait classifier counts short empty yields followed by a matching resume and records associated uncached input and output. Compare equivalent workloads before estimating savings.
+
+### Polling diagnostics
+
+For opt-in dashboards, give `focus_signals.polling_event(state, kind, payload)` separate state per session and feed ordered tool calls and results. Count a launch only after an empty return under three seconds and an immediate same-cell resume. Count further empty continuations by duration. Intervening calls break the pair. A long empty resume can reflect a host limit. Treat these counts as investigation candidates. Keep the earlier `wait_event` metric separate.
+
+Call `polling_summary(requests, launches, short, long)` for each session over the last hour. Display candidates per 100 requests and alert at five fast candidates or five longer continuations. Inspect evidence before changing waits. Compare context recovery and model switches on similar tasks before changing compaction settings. Preserve tests and independent review.
