@@ -110,3 +110,46 @@ def wait_plan(rounds, lanes):
     if budget > 86400000:
         raise ValueError("Wait budget exceeds one day")
     return {"inner_ms": budget, "yield_time_ms": budget + 10000}
+
+
+def observer_cell(ids, launches=0, watcher=False):
+    """Render a bounded Codex cell. Never accept shell text from a report."""
+    if bool(ids) == bool(launches) or not 0 <= launches <= 16:
+        raise ValueError("Provide existing session IDs or 1–16 independent launches")
+    if len(set(ids)) != len(ids) or any(not 0 < i < 2**53 for i in ids):
+        raise ValueError("Expected distinct positive safe session IDs")
+    if watcher and (len(ids) or launches) != 1:
+        raise ValueError("Observe one PR watcher at a time")
+    waits = [300000] if watcher else [55000, 110000, 165000]
+    launch = 30000 if launches else 0
+    budget = wait_plan(1, [",".join(map(str, ([launch] if launch else []) + waits))])
+    jobs = [None] * launches if launches else ids
+    cell = ('// @exec: ' + json.dumps({"yield_time_ms": budget["yield_time_ms"]}) +
+            '\nconst jobs = ' + json.dumps(jobs) + ';\n' +
+            'const launch = ' + json.dumps(bool(launches)) + ';\n' +
+            'const waits = ' + json.dumps(waits) + ';\n' + """
+if (launch && jobs.some(cmd => typeof cmd !== "string" || !cmd.trim()))
+  throw Error("Replace every null with an authorized independent command");
+await Promise.all(jobs.map(async (job, lane) => {
+  let id = launch ? null : job;
+  try {
+    let result;
+    if (launch) {
+      result = await tools.exec_command({cmd:job, yield_time_ms:30000});
+      id = result.session_id;
+    }
+    for (const yield_time_ms of waits) {
+      if (result && (result.exit_code != null || result.output ||
+          !Number.isSafeInteger(id) || result.session_id !== id)) break;
+      result = await tools.write_stdin({session_id:id, chars:"", yield_time_ms});
+    }
+    text({lane, id, result});
+  } catch (error) {
+    text({lane, id, error:String(error)});
+  }
+  await yield_control();
+}));""")
+
+    if not launches:
+        cell = cell[:cell.index("    if (launch) {")] + cell[cell.index("    for (const yield_time_ms"):]
+    return cell

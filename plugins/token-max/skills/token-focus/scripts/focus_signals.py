@@ -68,6 +68,15 @@ def hints(row):
     return result
 
 
+def _cell_text(value):
+    """Retain the cell header but never mistake extra content for silence."""
+    if isinstance(value, list) and value and isinstance(value[0], dict):
+        first = value[0].get("text")
+        if isinstance(first, str) and value[0].get("type") in ("input_text", "text", "output_text"):
+            return first + (" [content]" if len(value) > 1 else "")
+    return value
+
+
 def wait_event(state, kind, payload):
     """Match a premature empty yield to the next resume. Retain no raw output."""
     import json
@@ -106,7 +115,7 @@ def wait_event(state, kind, payload):
     elif kind in ("function_call_output", "custom_tool_call_output"):
         if state.pop("call", None) != payload.get("call_id") or not payload.get("call_id"):
             return None
-        value = payload.get("output")
+        value = _cell_text(payload.get("output"))
         if isinstance(value, str):
             match = re.fullmatch(r"Script running with cell ID (\S+)\nWall time "
                                  r"(\d+(?:\.\d+)?) seconds\nOutput:\s*", value)
@@ -153,7 +162,7 @@ def polling_event(state, kind, payload):
         if not active or active[0] != payload.get("call_id"):
             return None
         del state["active"]
-        value = payload.get("output")
+        value = _cell_text(payload.get("output"))
         if not isinstance(value, str):
             return None
         match = re.fullmatch(r"Script running with cell ID (\S+)\nWall time "
@@ -212,13 +221,31 @@ def loop_risk(source):
     if not wait or not re.search(r"""["']?chars["']?\s*:\s*(?:""|'')""", wait[1]):
         return False
     duration = re.search(r"""["']?yield_time_ms["']?\s*:\s*(\d{1,6})\b""", wait[1])
-    if not duration:
+    prefix = source[max(0, wait.start()-1024):wait.start()]
+    field = re.search(r"""\byield_time_ms\b["']?\s*(?::\s*(\w+))?\s*(?:,|$)""", wait[1])
+    if not field:
         return False
-    prefix = source[max(0, wait.start()-512):wait.start()]
+    key = field[1] or "yield_time_ms"
+    def literal(name, pattern):
+        found = re.search(r'\b(?:let|const|var)\s+' + re.escape(name) +
+                          r'\s*=\s*(' + pattern + r')\s*;', prefix)
+        return found[1] if found else ""
+    array = r'\[\s*\d{1,6}(?:\s*,\s*\d{1,6}){0,99}\s*\]'
+    adaptive = re.search(r'for\s*\(\s*(?:const|let|var)\s+' + re.escape(key) +
+                         r'\s+of\s+(' + array + r'|\w+)\s*\)[^}]*$', prefix)
+    launch = re.search(r'exec_command\s*\(\s*\{[^{}]*?yield_time_ms\s*:\s*(\d+)\b', prefix)
+    overhead = 10000 + (int(launch[1]) if launch else 0)
+    if adaptive:
+        values = adaptive[1] if adaptive[1].startswith("[") else literal(adaptive[1], array)
+        if values:
+            return sum(map(int, re.findall(r'\d+', values))) + overhead > limit
+    ms = duration[1] if duration else literal(key, r'\d{1,6}')
+    if not ms:
+        return False
     loop = re.search(r'for\s*\(\s*(?:let|var)\s+(\w+)\s*=\s*0\s*;\s*\1\s*<\s*'
                      r'(\d{1,6})\s*;\s*(?:\1\+\+|\+\+\1)\s*\)[^}]*$', prefix)
     if loop:
-        return int(loop[2]) * int(duration[1]) + 10000 > limit
+        return int(loop[2]) * int(ms) + overhead > limit
     return bool(re.search(r'while\s*\([^)]{0,180}\b(?:session_id|true)\b',
                           source[max(0, wait.start()-256):wait.end()+256]))
 
@@ -243,7 +270,7 @@ def observer_event(state, kind, payload, now, rollout):
             del table[next(iter(table))]
     if kind.endswith("_output"):
         record = calls.pop(cid, None)
-        value = payload.get("output")
+        value = _cell_text(payload.get("output"))
         if not record or not isinstance(value, str):
             return None
         match = re.match(r"Script running with cell ID (\S+)\nWall time "
@@ -266,8 +293,10 @@ def observer_event(state, kind, payload, now, rollout):
         return None
     name = payload.get("name")
     if name == "exec":
+        work = "exec_command" in raw or ("write_stdin" not in raw and "load(" in raw)
+        state["sequence"] = state.get("sequence", 0) + int(work)
         risk = loop_risk(raw)
-        calls[cid] = dict(start=now, cell=None, streak=0, continued=False, risk=risk)
+        calls[cid] = dict(start=now, sequence=state["sequence"], launch=work, cell=None, streak=0, continued=False, risk=risk)
         if risk:
             return dict(event="loop", phase="new" if now >= rollout else "before")
     elif name == "wait":
@@ -291,7 +320,9 @@ def observer_event(state, kind, payload, now, rollout):
             start = record["start"]
             phase = ("before" if now < rollout else "unknown" if start is None else
                      "inherited" if start < rollout else "new")
-            return dict(event=event, phase=phase, seconds=record["seconds"],
+            overlap = (event == "initial" and record.get("launch", False) and
+                       record["sequence"] < state.get("sequence", 0))
+            return dict(event=event, overlap=overlap, phase=phase, seconds=record["seconds"],
                         streak=record["streak"], risk=record["risk"])
     return None
 
@@ -299,7 +330,7 @@ def observer_event(state, kind, payload, now, rollout):
 def observer_summary(events):
     """Summarize an already windowed session. Only new cells trigger alerts."""
     counts = dict(before=0, inherited=0, unknown=0, new=0, initial=0, resume=0,
-                  fast=0, loops=0, peak=0)
+                  fast=0, overlap=0, loops=0, peak=0)
     for event in events:
         phase = event["phase"]
         if event["event"] == "loop":
@@ -309,8 +340,9 @@ def observer_summary(events):
         if phase == "new":
             counts[event["event"]] += 1
             counts["fast"] += int(event["seconds"] < 3)
+            counts["overlap"] += int(event["seconds"] < 3 and event.get("overlap", False))
             counts["peak"] = max(counts["peak"], event["streak"])
-    counts["alert"] = bool(counts["loops"] or counts["fast"] >= 5 or counts["peak"] >= 3)
+    counts["alert"] = bool(counts["loops"] or counts["fast"] - counts["overlap"] >= 5 or counts["peak"] >= 3)
     return counts
 
 
