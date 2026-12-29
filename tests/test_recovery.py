@@ -164,6 +164,24 @@ class Reads(unittest.TestCase):
         pending = self.call("resume","task",*self.rev)["sources"]["files"][0]["pending"]
         self.assertTrue(not pending or pending[0][0]>end+1)
 
+    def test_full_history_retains_low_lines_across_pages(self):
+        self.source.write_bytes((b"x"*3000+b"\n")*2+b"y\n"*260)
+        for first in (5, 133):
+            high = [arg for n in range(first, first+128, 2)
+                    for arg in ("--range", self.source, str(n), str(n))]
+            self.call("ranges", "task", *self.ctx, *high)
+        args = ["ranges", "task", *self.ctx, "--range", self.source, "1", "2"]
+        page = self.call(*args)
+        self.assertTrue(page["next"])
+        second = self.call(*args, "--cursor", page["next"])
+        self.assertIsNone(second["next"])
+        self.assertEqual(self.call(*args)["files"][0]["overlap"], [[1,1]])
+        self.call("checkpoint", "task", *self.rev, "--file", self.source)
+        entry = self.call("resume", "task", *self.rev)["sources"]["files"][0]
+        self.assertEqual(entry["pending"], [])
+        self.assertEqual(entry["previously_displayed"][0], [1,2])
+        self.assertEqual(len(entry["previously_displayed"]), 128)
+
     def test_legacy_client_resume_rejects_tracked_notes(self):
         for name in ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODEX_THREAD_ID"):
             self.env = dict(HOME=str(self.root), PATH=os.environ["PATH"], **{name:"legacy"})

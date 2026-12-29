@@ -77,6 +77,16 @@ def _merge(spans):
     return merged
 
 
+def _bounded(spans, anchors):
+    """Prefer the current selection's prefixes and page over old high lines."""
+    if len(spans) <= MAX_SPANS:
+        return spans
+    # At most 64 requested starts and 64 page starts, even across a cursor.
+    def active(span):
+        return any(span[0] <= line <= span[1] for line in anchors)
+    return sorted(sorted(spans, key=active)[-MAX_SPANS:])
+
+
 def _pending(requested, displayed):
     """Unseen parts of this plan, including pages after the current file."""
     missing = []
@@ -197,8 +207,8 @@ def ranges(args, root):
                         overlap.append([n, n])
                 if result["next"]:
                     break
-            recorded[name] = dict(sha256=checksum, displayed=_merge(displayed+shown)[-MAX_SPANS:],
-                                  in_context=_merge(visible+shown)[-MAX_SPANS:] if context else [],
+            recorded[name] = dict(sha256=checksum, displayed=_merge(displayed+shown),
+                                  in_context=_merge(visible+shown) if context else [],
                                   pending=prior.get("pending", []),
                                   last_overlap=_merge(overlap)[-MAX_SPANS:])
             if rows:
@@ -208,12 +218,17 @@ def ranges(args, root):
                 break
         if not size:
             raise ValueError("Cursor outside selection.")
+        pages = {item["path"]: item["displayed"] for item in result["files"]}
         for name, entry in plan.items():
             old = recorded.get(name, {})
             if old.get("sha256") != entry["sha256"]:
                 old = recorded[name] = dict(sha256=entry["sha256"], displayed=[])
             requested = _merge(old.get("pending", []) + entry["spans"])
             old["pending"] = _pending(requested, old["displayed"])
+            anchors = [lo for lo, _ in entry["spans"] + pages.get(name, [])]
+            for key in ("displayed", "in_context"):
+                if key in old:
+                    old[key] = _bounded(old[key], anchors)
             if len(old["pending"]) > MAX_SPANS:
                 raise ValueError("Too many pending ranges. Finish earlier pages or use a new key.")
         while len(recorded) > MAX_RANGES:
