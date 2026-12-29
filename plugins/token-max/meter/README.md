@@ -92,6 +92,8 @@ The optional meter observes local Codex events during its regular scan. It keeps
 
 Use `tm-focus status` at a task boundary. The thread section covers the past hour in minute buckets. Summary input excludes cached tokens and requires a matching response ID. Missing matches leave the summary count incomplete. First and second fresh inputs come from distinct ordinary requests after a reset. Repeated characters use trimmed lines of 40 to 8,192 characters across results. The cross-reset subset splits at five minutes. These counts can include necessary review, changed whitespace, and truncated results. Never add them to usage totals or interpret them as savings.
 
+The truncated subset counts repeated characters in results containing a truncation marker. It can overlap the cross-reset subset. Coverage shows how many marked results included this measurement, since older meters recorded only the marker. When the count is high, narrow the next read and keep the full evidence available for tests and review.
+
 ## Monitor
 
 Run `tm-focus monitor --seconds 300 JOB -- PROGRAM ARG...` for an authorized read-only probe. Place options before JOB. Add `--windows 3` before JOB to continue across three consecutive windows in one process. The combined time must stay within authorization and 86,400 seconds. Use a unique, stable service, repository, run, and attempt ID across worktrees on this machine. Use explicit arguments from a trusted source. Keep the same working directory and environment when resuming. Never use a build, test, deployment, or other mutation as the probe.

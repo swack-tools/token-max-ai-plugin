@@ -412,9 +412,25 @@ class Signals(unittest.TestCase):
         self.assertEqual(result["cross"],len(a.strip())+len(b.strip()))
         self.assertEqual(result["early"],len(a.strip()))
         self.assertEqual(result["truncated"],1)
+        self.assertEqual(result["truncated_repeated"],len(b.strip()))
         self.assertEqual(signals.summarize(state,302)[1], result["cross"]+len(a.strip()))
         self.assertNotIn("sensitive", json.dumps(state))
         self.assertNotIn("response_id", json.dumps(state))
+
+    def test_truncated_repetition_is_a_subset_across_all_parts(self):
+        state = {"detail": {"0": {"truncated": 1}}}
+        line = "private text " * 6
+        marker = "Warning: truncated output"
+        signals.output(state, 1, line + "\n" + line)
+        signals.output(state, 2, [dict(text=line), dict(text=marker), dict(text=marker)])
+        signals.output(state, 3, line)
+        signals.output(state, 4, marker + "\n" + "unique " * 8)
+        detail = signals.recovery(state, 5)
+        self.assertEqual((detail["truncated_measured"], detail["truncated"]), (2, 3))
+        self.assertEqual(detail["truncated_repeated"], len(line.strip()))
+        self.assertEqual(signals.summarize(state, 5)[1], 2 * len(line.strip()))
+        self.assertNotIn("private text", json.dumps(state))
+        self.assertFalse(any(signals.recovery(state, 3660).values()))
 
     def test_installed_meter_thread_freshness_window_and_accounting(self):
         sid = "00000000-0000-0000-0000-000000000001"
@@ -448,6 +464,11 @@ class Signals(unittest.TestCase):
             self.assertIsNone(focus_meter.checkpoint_hint())
             self.assertIn("1/1 matched",focus_meter.status())
             self.assertIn("first 100,018 fresh (1)",focus_meter.status())
+            before_output = meter.totals(d,0)
+            for output in ["x" * 50, "Warning: truncated output\n" + "x" * 50]:
+                append(now,"response_item",dict(type="function_call_output", output=output))
+            self.assertIn("50 in truncated results (1/1 measured)", focus_meter.status())
+            self.assertEqual(meter.totals(d,0),before_output)
             with d:
                 d.execute("drop table focus_health")
             self.assertIsNone(focus_meter.checkpoint_hint())

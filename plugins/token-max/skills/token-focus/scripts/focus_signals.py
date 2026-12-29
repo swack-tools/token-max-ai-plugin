@@ -64,7 +64,8 @@ def recovery(state, now):
     expire(state, now)
     result = dict.fromkeys(("resets", "summaries", "summary_input", "summary_output",
                             "first", "second", "first_count", "second_count",
-                            "cross", "early", "truncated"), 0)
+                            "cross", "early", "truncated", "truncated_measured",
+                            "truncated_repeated"), 0)
     for row in state["detail"].values():
         for k in result:
             result[k] += row.get(k, 0)
@@ -104,6 +105,7 @@ def output(state, t, value):
     parts = [value] if isinstance(value, str) else [
         part.get("text", "") for part in value or [] if isinstance(part, dict)]
     row = bucket(state, t)
+    repeated_before = row[1]
     seen = state.setdefault("lines", {})
     current = {}
     size = cross = 0
@@ -128,7 +130,11 @@ def output(state, t, value):
     row[2] += int(size >= 4000)
     if truncated or cross:
         early = cross if 0 <= t-state.get("reset_at", t) < 300 else 0
-        _add(state, t, cross=cross, early=early, truncated=int(truncated))
+        # A truncation marker can follow the repeated text in another part.
+        # Keep coverage distinct for minute buckets written by older versions.
+        _add(state, t, cross=cross, early=early, truncated=int(truncated),
+             truncated_measured=int(truncated),
+             truncated_repeated=row[1] - repeated_before if truncated else 0)
     for key in current:
         before.pop(key, None)
     seen.update(current)
