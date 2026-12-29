@@ -137,6 +137,7 @@ tm-focus status
 
 Use `tm-focus` (installed by `setup_meter.py`) for metered lookups, or run `python3 plugins/token-max/skills/token-focus/scripts/focus.py` directly without the meter. Read the [Token Focus guide](https://token-max.swacktech.com/#token-focus).
 
+- **Generate one observer.** Run `tm-focus observe 123 456` for two existing sessions or `tm-focus observe --launch 2` for independent commands. Use `--watch` for one PR watcher. Review the printed cell before use. The optional meter flags short wait budgets and separates overlapping launches from repeated idle waits. These signals are estimates.
 - **Plan concurrent waits.** Use `tm-focus wait-plan 55000,110000,165000 55000,110000,165000` to budget two parallel jobs. See [the helper](plugins/token-max/skills/token-focus/SKILL.md#concurrent-jobs) for early completion and errors.
 - **Monitor one job.** Use `tm-focus monitor` with a trusted read-only status command. Share one observer across local sessions and keep full evidence.
 - **Compare validation runs.** Use `tm-focus delta KEY FILE` for changed lines, `verify` for independent checks, and `checkpoint` and `resume` to preserve handoffs. These opt-in commands retain private snapshots and logs. See [storage and limits](plugins/token-max/meter/README.md#validation-evidence).

@@ -104,9 +104,16 @@ def main():
     plan = sub.add_parser("wait-plan", help="Budget sequential waits in concurrent lanes")
     plan.add_argument("--rounds", type=int, default=1)
     plan.add_argument("lanes", nargs="+", help="Comma-separated sequential waits in ms")
+    cell = sub.add_parser("observe", help="Print a bounded Codex observer cell")
+    cell.add_argument("ids", nargs="*", type=int)
+    cell.add_argument("--launch", type=int, default=0, metavar="COUNT")
+    cell.add_argument("--watch", action="store_true", help="One PR watcher window")
     a = parser.parse_args()
     installed = Path(__file__).resolve().parent == ROOT.resolve()
     try:
+        if a.op == "observe":
+            print(focus_monitor.observer_cell(a.ids, a.launch, a.watch))
+            return
         if a.op == "wait-plan":
             print(json.dumps(focus_monitor.wait_plan(a.rounds, a.lanes)))
             return
