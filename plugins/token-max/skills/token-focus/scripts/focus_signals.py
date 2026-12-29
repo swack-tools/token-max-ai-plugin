@@ -66,3 +66,56 @@ def hints(row):
     if high >= 5 or recovery >= 30000:
         result.append("Save a checkpoint at the next safe boundary")
     return result
+
+
+def wait_event(state, kind, payload):
+    """Match a premature empty yield to the next resume. Retain no raw output."""
+    import json
+    import re
+    if kind in ("function_call", "custom_tool_call"):
+        previous = state.pop("pending", None)
+        state.pop("call", None)
+        raw = payload.get("input") or payload.get("arguments") or ""
+        if not isinstance(raw, str):
+            return
+        if payload.get("name") == "wait" and previous:
+            try:
+                args = json.loads(raw)
+            except ValueError:
+                return
+            if isinstance(args, dict) and args.get("cell_id") == previous[0]:
+                return ("premature", *previous[1:])
+        if payload.get("name") != "exec" or not payload.get("call_id"):
+            return
+        outer = re.match(r'^\s*//\s*@exec:\s*(\{[^\n]*\})', raw)
+        if not outer:
+            return
+        try:
+            timeout = json.loads(outer[1]).get("yield_time_ms")
+        except ValueError:
+            return
+        if not isinstance(timeout, (int, float)) or not 0 < timeout <= 2500:
+            return
+        body = raw[outer.end():]
+        waits = re.findall(r'write_stdin\s*\(\s*\{([^{}]+)\}', body)
+        if waits and "exec_command" not in body and all(
+                re.search(r'''["']?chars["']?\s*:\s*(?:""|'')''', w)
+                and re.search(r'''["']?yield_time_ms["']?\s*:\s*[1-9]\d{4,}\b''', w)
+                for w in waits):
+            state["call"] = payload["call_id"]
+    elif kind in ("function_call_output", "custom_tool_call_output"):
+        if state.pop("call", None) != payload.get("call_id") or not payload.get("call_id"):
+            return
+        value = payload.get("output")
+        if isinstance(value, str):
+            match = re.fullmatch(r"Script running with cell ID (\S+)\nWall time "
+                                 r"(\d+(?:\.\d+)?) seconds\nOutput:\s*", value)
+            if match and float(match[2]) < 3:
+                state["pending"] = [match[1], 0, 0]
+    elif kind == "token_count" and "pending" in state:
+        usage = (payload.get("info") or {}).get("last_token_usage") or {}
+        state["pending"][1:] = [usage.get("input_tokens", 0) - usage.get("cached_input_tokens", 0),
+                                usage.get("output_tokens", 0)]
+    elif kind == "compacted":
+        # The running cell survives compaction. Only its matching resume counts.
+        state.pop("call", None)

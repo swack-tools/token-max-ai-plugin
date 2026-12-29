@@ -99,9 +99,13 @@ def main():
         p.add_argument("--radius", type=int, default=12)
     import focus_work
     focus_work.add_commands(sub)
+    import focus_monitor
+    focus_monitor.add_command(sub)
     a = parser.parse_args()
     installed = Path(__file__).resolve().parent == ROOT.resolve()
     try:
+        if a.op == "monitor":
+            raise SystemExit(focus_monitor.run(a))
         if a.op in ("delta", "resume", "checkpoint", "verify"):
             work_root = ROOT if installed else ROOT.with_name("token-max-focus")
             raise SystemExit(focus_work.run(a, work_root, installed))
