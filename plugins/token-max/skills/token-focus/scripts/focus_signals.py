@@ -270,12 +270,21 @@ def observer_event(state, kind, payload, now, rollout):
             del table[next(iter(table))]
     if kind.endswith("_output"):
         record = calls.pop(cid, None)
-        value = _cell_text(payload.get("output"))
+        raw_output = payload.get("output")
+        value = _cell_text(raw_output)
         if not record or not isinstance(value, str):
             return None
         match = re.match(r"Script running with cell ID (\S+)\nWall time "
                          r"(\d+(?:\.\d+)?) seconds\nOutput:(.*)\Z", value, re.S)
         if not match:
+            if record.get("measured") and value.startswith("Script completed"):
+                tail = raw_output[-1] if isinstance(raw_output, list) else value
+                if isinstance(tail, dict):
+                    tail = tail.get("text")
+                marker = re.search(r"(?:^|\n)tm-observed-v1 (-?\d{1,12}) ([01])\s*\Z", tail or "") if isinstance(tail, str) else None
+                if marker:
+                    return dict(event="sample", phase="new" if record["start"] >= rollout else "inherited",
+                                ms=int(marker[1]), windows=int(marker[2]), wakes=record.get("wakes", 0))
             return None
         cell, elapsed, output = match.groups()
         if record["cell"] and record["cell"] != cell:
@@ -296,7 +305,7 @@ def observer_event(state, kind, payload, now, rollout):
         work = "exec_command" in raw or ("write_stdin" not in raw and "load(" in raw)
         state["sequence"] = state.get("sequence", 0) + int(work)
         risk = loop_risk(raw)
-        calls[cid] = dict(start=now, sequence=state["sequence"], launch=work, cell=None, streak=0, continued=False, risk=risk)
+        calls[cid] = dict(start=now, measured="tm-observed-v1 " in raw and "write_stdin" in raw, sequence=state["sequence"], launch=work, cell=None, streak=0, continued=False, risk=risk)
         if risk:
             return dict(event="loop", phase="new" if now >= rollout else "before")
     elif name == "wait":
@@ -315,6 +324,9 @@ def observer_event(state, kind, payload, now, rollout):
         calls[cid] = record
         event = record.pop("empty", None)
         if event:
+            record["wakes"] = record.get("wakes", 0) + 1
+            if record.get("boundary") != rollout and (record["start"] or 0) < rollout <= now:
+                record.update(streak=0, boundary=rollout)
             if event == "resume":
                 record["streak"] += 1
             start = record["start"]
@@ -328,20 +340,34 @@ def observer_event(state, kind, payload, now, rollout):
 
 
 def observer_summary(events):
-    """Summarize an already windowed session. Only new cells trigger alerts."""
+    """Keep inherited streaks separate. Rate uses matched completed plans only."""
     counts = dict(before=0, inherited=0, unknown=0, new=0, initial=0, resume=0,
-                  fast=0, overlap=0, loops=0, peak=0)
+                  fast=0, overlap=0, loops=0, peak=0, inherited_peak=0,
+                  watch_windows=0, measured_ms=0, measured_wakes=0, samples=0)
     for event in events:
         phase = event["phase"]
+        if event["event"] == "sample":
+            if phase == "new":
+                counts["watch_windows"] += event["windows"]
+                if event["ms"] > 0:
+                    counts["samples"] += 1
+                    counts["measured_ms"] += event["ms"]
+                    counts["measured_wakes"] += event["wakes"]
+            continue
         if event["event"] == "loop":
             counts["loops"] += int(phase == "new")
             continue
         counts[phase] += 1
+        if phase == "inherited":
+            counts["inherited_peak"] = max(counts["inherited_peak"], event["streak"])
         if phase == "new":
             counts[event["event"]] += 1
             counts["fast"] += int(event["seconds"] < 3)
             counts["overlap"] += int(event["seconds"] < 3 and event.get("overlap", False))
             counts["peak"] = max(counts["peak"], event["streak"])
+    counts["per_job_hour"] = (round(3600000 * counts["measured_wakes"] / counts["measured_ms"], 2)
+                              if counts["measured_ms"] else None)
+    counts["inherited_alert"] = counts["inherited_peak"] >= 3
     counts["alert"] = bool(counts["loops"] or counts["fast"] - counts["overlap"] >= 5 or counts["peak"] >= 3)
     return counts
 

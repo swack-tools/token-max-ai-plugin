@@ -108,9 +108,16 @@ def main():
     cell.add_argument("ids", nargs="*", type=int)
     cell.add_argument("--launch", type=int, default=0, metavar="COUNT")
     cell.add_argument("--watch", action="store_true", help="One PR watcher window")
+    follow = sub.add_parser("continue-cell", help="Print same-cell wait arguments for a live observer")
+    follow.add_argument("cell_id")
+    follow.add_argument("--budget-ms", type=int, default=340000)
+    follow.add_argument("--limit-ms", type=int, help="Remaining authorization or host cap")
     a = parser.parse_args()
     installed = Path(__file__).resolve().parent == ROOT.resolve()
     try:
+        if a.op == "continue-cell":
+            print(json.dumps(focus_monitor.continuation(a.cell_id, a.budget_ms, a.limit_ms)))
+            return
         if a.op == "observe":
             print(focus_monitor.observer_cell(a.ids, a.launch, a.watch))
             return
