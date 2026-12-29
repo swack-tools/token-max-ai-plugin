@@ -15,6 +15,7 @@ PLUGIN = Path(__file__).resolve().parents[1] / "plugins/token-max"
 SCRIPTS = PLUGIN / "skills/token-focus/scripts"
 sys.path[:0] = [str(SCRIPTS), str(PLUGIN / "meter")]
 import focus_signals as signals
+import focus
 import focus_work
 import focus_meter
 import meter
@@ -189,6 +190,46 @@ class Reads(unittest.TestCase):
         retried = self.call(*next_page)
         self.assertEqual(retried["files"][0]["overlap"], [])
         self.assertNotEqual(ledger.read_bytes(), before)
+
+    def test_unbuffered_nonblocking_stdout_must_deliver_page(self):
+        args = ["ranges", "task", *self.ctx, "--range", self.source, "1", "3"]
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb") as src, os.fdopen(write_fd, "wb") as dest:
+            os.set_blocking(write_fd, False)
+            filled = 0
+            for size in (4096, 1):
+                try:
+                    while True:
+                        filled += os.write(write_fd, b"x"*size)
+                except BlockingIOError:
+                    pass
+            result = subprocess.run([sys.executable, "-u", SCRIPTS/"focus.py", *args],
+                                    cwd=self.root, env=self.env, stdout=dest,
+                                    stderr=subprocess.PIPE, timeout=10)
+            dest.close()
+            self.assertEqual(src.read(), b"x"*filled)
+            self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(list(self.root.rglob("reads-*")))
+        row = self.call(*args)["files"][0]
+        self.assertEqual(row["overlap"], [])
+        self.assertEqual(row["rows"][0], [1, "α\r\n"])
+
+    def test_short_writes_reassemble_utf8_and_propagate_flush_failure(self):
+        import io
+        class Partial(io.BytesIO):
+            def write(self, data):
+                return super().write(data[:3])
+        dest = Partial()
+        with patch.object(sys, "stdout") as output:
+            output.buffer = dest
+            focus.emit_page({"rows": ["αβγ 😀"]})
+            self.assertEqual(json.loads(dest.getvalue()), {"rows": ["αβγ 😀"]})
+            with patch.object(dest, "flush", side_effect=OSError):
+                with self.assertRaises(OSError):
+                    focus.emit_page({})
+        with patch.object(sys, "stdout", io.StringIO()) as out:
+            focus.emit_page({"rows": ["αβγ"]})
+            self.assertEqual(json.loads(out.getvalue()), {"rows": ["αβγ"]})
 
     def test_full_history_retains_low_lines_across_pages(self):
         self.source.write_bytes((b"x"*3000+b"\n")*2+b"y\n"*260)

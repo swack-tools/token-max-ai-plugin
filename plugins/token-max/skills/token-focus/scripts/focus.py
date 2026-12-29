@@ -92,10 +92,21 @@ def advisory():
         pass  # Optional local meter.
 
 
-def emit(result):
-    payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-    print(payload, flush=True)
-    return payload
+def emit_page(result):
+    """Check the actual writes before allowing a tracked page to commit."""
+    data = json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n"
+    # TextIOWrapper can silently drop a write to a full pipe in Python's -u mode.
+    stream = getattr(sys.stdout, "buffer", None)
+    if stream is None:
+        stream = sys.stdout
+    else:
+        data = data.encode("utf-8")
+    while data:
+        written = stream.write(data)
+        if not written or written < 0 or written > len(data):
+            raise OSError("Could not deliver the full page. Retry the same selection.")
+        data = data[written:]
+    stream.flush()
 
 
 def main():
@@ -162,7 +173,7 @@ def main():
             return
         if a.op == "ranges":
             with focus_recovery.ranges(a, work_root) as page:
-                emit(page)
+                emit_page(page)
             if installed:
                 advisory()
             return
@@ -179,7 +190,8 @@ def main():
             full, result = excerpt(a.path, a.start, a.end, a.match, a.radius)
     except (ValueError, OSError, ImportError, sqlite3.Error) as e:
         parser.error(str(e))
-    payload = emit(result)
+    payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    print(payload, flush=True)
     if installed and a.op in ("read", "search"):
         advisory()
     if full and installed:
