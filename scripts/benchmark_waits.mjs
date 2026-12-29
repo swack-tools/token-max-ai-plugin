@@ -47,6 +47,7 @@ const lanes = await replay(["1","2","3","4"], null, {
     return {session_id, output:""};
   }
 });
+assert.equal(lanes.pop(),"tm-observed-v1 -1 0");
 lanes.sort((a,b) => a.lane - b.lane);
 assert.equal(lanes.length,4);
 assert.equal(lanes[0].result.exit_code,1);
@@ -61,13 +62,14 @@ for (const watch of [false,true]) {
     async exec_command({cmd,yield_time_ms}) {
       calls.push(cmd);
       assert.equal(yield_time_ms,30000);
-      return cmd === "second" ? {exit_code:0} : {session_id:10};
+      return cmd === "second" ? {exit_code:0,wall_time_seconds:30} : {session_id:10,wall_time_seconds:30};
     },
     async write_stdin({yield_time_ms}) {
       assert.equal(yield_time_ms,watch ? 300000 : 55000);
-      return {exit_code:watch ? 124 : 1};
+      return {exit_code:watch ? 124 : 1,wall_time_seconds:watch ? 270 : 1};
     }
   });
+  assert.equal(results.pop(),watch ? "tm-observed-v1 300000 1" : "tm-observed-v1 61000 0");
   assert.deepEqual(calls,commands);
   assert.equal(results.find(r=>r.lane===0).result.exit_code,watch ? 124 : 1);
 }

@@ -130,26 +130,46 @@ def observer_cell(ids, launches=0, watcher=False):
             'const waits = ' + json.dumps(waits) + ';\n' + """
 if (launch && jobs.some(cmd => typeof cmd !== "string" || !cmd.trim()))
   throw Error("Replace every null with an authorized independent command");
+let pending = jobs.length;
+let seconds = 0, measured = true, windows = 0;
+function measure(result) {
+  const n = result.wall_time_seconds;
+  if (!Number.isFinite(n) || n < 0) measured = false;
+  else seconds += n;
+}
 await Promise.all(jobs.map(async (job, lane) => {
   let id = launch ? null : job;
   try {
     let result;
     if (launch) {
       result = await tools.exec_command({cmd:job, yield_time_ms:30000});
+      measure(result);
       id = result.session_id;
     }
     for (const yield_time_ms of waits) {
       if (result && (result.exit_code != null || result.output ||
           !Number.isSafeInteger(id) || result.session_id !== id)) break;
       result = await tools.write_stdin({session_id:id, chars:"", yield_time_ms});
+      measure(result);
     }
+    if (waits.length === 1 && result.exit_code === 124 && measured && seconds >= 295) windows++;
     text({lane, id, result});
   } catch (error) {
+    measured = false;
     text({lane, id, error:String(error)});
   }
-  await yield_control();
-}));""")
+  if (--pending > 0) await yield_control();
+}));
+text("tm-observed-v1 " + (measured ? Math.round(seconds * 1000) : -1) + " " + windows);""")
 
     if not launches:
         cell = cell[:cell.index("    if (launch) {")] + cell[cell.index("    for (const yield_time_ms"):]
     return cell
+
+
+def continuation(cell, budget=340000, limit=None):
+    """A host wait never starts, stops, or extends the underlying job."""
+    if not cell.strip() or len(cell) > 256 or budget <= 0 or (limit is not None and limit <= 0):
+        raise ValueError("Expected a live cell ID and positive millisecond budgets")
+    duration = max(340000, budget)
+    return {"cell_id": cell, "yield_time_ms": min(duration, limit) if limit else duration}

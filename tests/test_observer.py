@@ -99,3 +99,44 @@ class Observer(unittest.TestCase):
             self.assertTrue(state)
             self.assertIsNone(detect(state, "function_call", cancel))
             self.assertFalse(state)
+
+class Continuation(unittest.TestCase):
+    def test_cli(self):
+        import subprocess
+        from focus_monitor import continuation
+        self.assertEqual(continuation("x", 50)["yield_time_ms"], 340000)
+        self.assertEqual(continuation("x", 370000)["yield_time_ms"], 370000)
+        for args in [("",), ("x", 0), ("x", 10, -1)]:
+            with self.assertRaises(ValueError):
+                continuation(*args)
+        raw = subprocess.check_output([sys.executable, str(Path(__file__).resolve().parents[1] / "plugins/token-max/skills/token-focus/scripts/focus.py"), "continue-cell",
+                                       "g1:3", "--budget-ms", "370000", "--limit-ms", "45000"])
+        self.assertEqual(json.loads(raw), dict(cell_id="g1:3", yield_time_ms=45000))
+
+    def test_boundary(self):
+        o = Observer()
+        o.setUp()
+        o.send(10, "exec")
+        events = []
+        for t in (20,30,40,50,100,110,120):
+            o.send(t, "result")
+            events.append(o.send(t, "wait"))
+        self.assertFalse(observer_summary(events[:-1])["inherited_alert"])
+        self.assertTrue(observer_summary(events)["inherited_alert"])
+        self.assertFalse(observer_summary(events)["alert"])
+
+    def test_sample(self):
+        o = Observer()
+        o.setUp()
+        def sample(marker):
+            o.send(101, "exec", source="write_stdin tm-observed-v1 ")
+            o.send(102, "result")
+            o.send(103, "wait")
+            return observer_event(o.state, "function_call_output", dict(call_id="a", output=[
+                dict(type="text", text="Script completed"), dict(type="text", text=marker)]), 110, 100)
+        self.assertIsNone(sample("invalid"))
+        missing = sample("tm-observed-v1 -1 0")
+        self.assertIsNone(observer_summary([missing])["per_job_hour"])
+        report = observer_summary([missing, sample("tm-observed-v1 300000 1")])
+        self.assertEqual(report["watch_windows"], 1)
+        self.assertEqual(report["per_job_hour"], 12)
