@@ -319,6 +319,39 @@ def request(count, size=100000):
 
 
 class Signals(unittest.TestCase):
+    def test_idle_reset_expires_without_rearming_the_reminder(self):
+        for sweep in (False, True):
+            with self.subTest(sweep=sweep):
+                state = {}
+                signals.observe(state, 8, "event_msg", request(1))
+                signals.compacted(state, 10, reset())
+                window = state["window"]
+                if sweep:
+                    signals.expire(state, 4010)
+                signals.observe(state, 4011, "event_msg", request(1))
+                signals.observe(state, 4012, "event_msg", request(2, 200))
+                signals.observe(state, 4013, "event_msg", request(3, 300))
+                self.assertFalse(any(signals.recovery(state, 4014).values()))
+                self.assertEqual(signals.summarize(state, 4014)[3:5], [2, 0])
+                self.assertEqual(state["window"], window)
+                self.assertEqual(state["current"], [4013, 300])
+
+    def test_pending_second_request_at_hour_boundary(self):
+        state = {}
+        line = "same output " * 5
+        signals.output(state, 60, line)
+        signals.compacted(state, 60, reset())
+        signals.request(state, 3659, 15, 40)
+        signals.output(state, 3660, line)
+        signals.request(state, 3660, 32, 50)
+        detail = signals.recovery(state, 3660)
+        self.assertEqual((detail["first"], detail["second_count"], detail["cross"]), (15, 0, 0))
+        signals.compacted(state, 3661, reset("new"))
+        signals.request(state, 3662, 75, 100)
+        signals.request(state, 3663, 61, 120)
+        detail = signals.recovery(state, 3663)
+        self.assertEqual((detail["first"], detail["second"]), (90, 61))
+
     def test_cold_start_and_in_flight_events(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(meter,"B",Path(tmp)):
             d = meter.connect()
