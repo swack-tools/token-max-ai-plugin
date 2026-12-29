@@ -17,3 +17,8 @@ Use ~/.local/bin/tm-focus (or python3 scripts/focus.py relative to this skill fo
 - Save a private checkpoint with `tm-focus checkpoint KEY` from standard input. Supply JSON text fields `goal`, `helpers`, `decisions`, `completed`, `evidence`, `risks`, `next`, and `gates`. Use `tm-focus resume KEY` in the same session and directory. Confirm current state before acting.
 
 Respect repository rules and sensitive data. Tools use UTF-8 files up to 1 MiB and literal ripgrep searches. Narrow oversized searches. Measurements are optional and local. Never rerun a command solely for credit.
+
+## Monitoring
+
+- Prefer completion events. In Codex, align the outer tool yield with the full inner wait plus headroom. For a 55,000 ms empty-input wait use at least 65,000 ms outside. Avoid a one-second yield followed by an immediate resume. If the host returns early, continue the same cell with a long wait. Never launch a duplicate. Inspect exits, errors, and changed output immediately.
+- Keep PR Kit for pull requests. For other stable, read-only status commands use the [monitor protocol](../../meter/README.md#monitor). Use one observer per immutable attempt across sessions. Keep monitoring through timeouts, compaction, and handoffs within authorization. Never rerun a build, mutation, or test as a probe. Preserve all evidence, tests, CI, independent reviews, and delivery gates.

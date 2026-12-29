@@ -132,7 +132,7 @@ def _validate_update_targets():
             raise SystemExit(f"Refusing to change unexpected directory: {subdir}")
     managed_files = (
         [BASE / name for name, _ in METER_FILES]
-        + [BASE / "focus.py", BASE / "focus_work.py", BASE / "focus_signals.py", BASE / "plugin.json"]
+        + [BASE / "focus.py", BASE / "focus_work.py", BASE / "focus_monitor.py", BASE / "focus_signals.py", BASE / "plugin.json"]
         + [BASE / "MenuBar" / name for name, _ in MENUBAR_FILES]
         + [BASE / "MenuBar/TokenMax", APP / "Contents/MacOS/TokenMax", APP / "Contents/Info.plist"]
     )
@@ -159,7 +159,7 @@ def prepare():
     BASE.mkdir(mode=0o700, parents=True)
     for name, mode in METER_FILES:
         _copy_atomic(SRC / name, BASE / name, mode)
-    for name in ("focus_signals.py", "focus_work.py", "focus.py"):
+    for name in ("focus_signals.py", "focus_work.py", "focus_monitor.py", "focus.py"):
         _copy_atomic(SRC.parent / "skills/token-focus/scripts" / name, BASE / name, 0o700)
     manifest = _manifest_source()
     if manifest is not None:
@@ -187,7 +187,7 @@ def update():
     _validate_update_targets()
     for name, mode in METER_FILES:
         _copy_atomic(SRC / name, BASE / name, mode)
-    for name in ("focus_signals.py", "focus_work.py", "focus.py"):
+    for name in ("focus_signals.py", "focus_work.py", "focus_monitor.py", "focus.py"):
         _copy_atomic(SRC.parent / "skills/token-focus/scripts" / name, BASE / name, 0o700)
     manifest = _manifest_source()
     if manifest is not None:

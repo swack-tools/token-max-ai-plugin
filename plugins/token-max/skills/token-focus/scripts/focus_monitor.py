@@ -1,0 +1,99 @@
+"""One local observer per immutable job attempt, shared across worktrees."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+
+PENDING = {"queued", "requested", "pending", "starting", "running", "in_progress"}
+RESULT = {"success": 0, "failure": 1, "cancelled": 1, "timed_out": 1,
+          "waiting": 3, "blocked": 3, "action_required": 3}
+
+
+def add_command(sub):
+    p = sub.add_parser("monitor", help="Watch an authorized read-only status probe")
+    p.add_argument("job", help="Unique service, repository, run and attempt identifier")
+    p.add_argument("--seconds", type=int, default=300)
+    p.add_argument("--windows", type=int, default=1, help="Consecutive authorized windows")
+    p.add_argument("probe", nargs=argparse.REMAINDER, help="-- followed by read-only argv")
+
+
+def save(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(json.dumps(data).encode())
+    os.replace(tmp.name, path)
+
+
+def observe(folder, args, previous):
+    evidence = Path(tempfile.mkdtemp(dir=folder, prefix="watch-"))
+    deadline = time.monotonic() + args.seconds * args.windows
+    delay = 5
+    polls = 0
+    quiet = 0
+
+    def finish(event, code):
+        data = dict(event=event, state=previous, polls=polls, unchanged=quiet,
+                    evidence=str(evidence), exit_code=code)
+        save(evidence / "result.json", data)
+        save(folder / "latest.json", data)
+        print(json.dumps(data))
+        return code
+
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return finish("window_elapsed", 124)
+        polls += 1
+        output = evidence / f"{polls}.out"
+        with output.open("xb") as out, output.with_suffix(".err").open("xb") as err:
+            try:
+                result = subprocess.run(args.probe, stdin=subprocess.DEVNULL,
+                                        stdout=out, stderr=err, timeout=min(30, remaining))
+            except subprocess.TimeoutExpired:
+                return finish("probe_timeout", 124)
+            except OSError as exc:
+                err.write(f"Probe launch error {exc.errno}\n".encode())
+                return finish("probe_error", 2)
+        with output.open("rb") as stream:
+            raw = stream.read(129)
+        state = raw.decode("ascii", "replace").strip()
+        save(evidence / f"{polls}.json", dict(code=result.returncode, time=time.time()))
+        if result.returncode or len(raw) > 128 or state not in PENDING | RESULT.keys():
+            return finish("probe_error", 2)
+        changed = previous is not None and previous != state
+        previous = state
+        if state in RESULT:
+            return finish(state, RESULT[state])
+        if changed:
+            return finish("changed", 10)
+        if polls > 1:
+            quiet += 1
+        time.sleep(max(0, min(delay, deadline - time.monotonic())))
+        delay = min(delay * 2, 60)
+
+
+def run(args):
+    import fcntl
+    if not args.job.strip() or args.windows < 1 or args.seconds < 1 or args.seconds * args.windows > 86400:
+        raise ValueError("Use a unique job ID and a total duration of 1 to 86400 seconds.")
+    folder = Path.home() / ".local/share/token-max-focus/observers" / hashlib.sha256(
+        args.job.encode()).hexdigest()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    latest = folder / "latest.json"
+    with (folder / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(json.dumps(dict(event="already_observed", folder=str(folder))))
+            return 75
+        saved = json.loads(latest.read_text()) if latest.exists() else {}
+        if not args.probe:
+            if not saved:
+                raise ValueError("No saved observation for this job.")
+            print(json.dumps(dict(saved, snapshot=True)))
+            return saved["exit_code"]
+        return observe(folder, args, saved.get("state") if saved.get("state") in PENDING else None)

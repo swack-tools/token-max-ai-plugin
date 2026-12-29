@@ -67,3 +67,21 @@ Use `tm-focus verify KEY --check '["python3","-m","unittest"]'` for independent 
 For `tm-focus checkpoint KEY`, send a JSON object up to 8 KiB on standard input. Use nonempty text fields for `goal`, `helpers`, `decisions`, `completed`, `evidence`, `risks`, `next`, and `gates`. Use `tm-focus resume KEY` to retrieve it. Keep keys unique in a shared directory if no session ID exists.
 
 The installed commands keep private files in `~/.local/share/token-max-meter/work`. Standalone commands use `~/.local/share/token-max-focus/work`. Resume with the same command installation. Files remain until you remove them. Exclude secrets. No evidence goes into the distribution. A local collector can use `focus_signals.py` to track repeated lines, request bursts, and fresh input after compaction. The optional status summary expires in five minutes. Treat the signals as inspection prompts. Preserve tests, CI, evidence, and independent review.
+
+## Monitor
+
+Run `tm-focus monitor --seconds 300 JOB -- PROGRAM ARG...` for an authorized read-only probe. Place options before JOB. Add `--windows 3` before JOB to continue across three consecutive windows in one process. The combined time must stay within authorization and 86,400 seconds. Use a unique, stable service, repository, run, and attempt ID across worktrees on this machine. Use explicit arguments from a trusted source. Keep the same working directory and environment when resuming. Never use a build, test, deployment, or other mutation as the probe.
+
+The probe must exit zero and print exactly one ASCII state. It must finish within 30 seconds and the remaining window. Polling backs off from 5 to 60 seconds. Resume with the same command after a pending change or an elapsed window. A host yield does not stop the observer. Wait on its existing session.
+
+| Event | Exit | Action |
+|---|---:|---|
+| success | 0 | Confirm required artifacts and gates independently. |
+| failure, cancelled, `timed_out` | 1 | Inspect the failure and recover within scope. |
+| Unknown status, invalid output, or probe error | 2 | Inspect logs and correct the probe. |
+| waiting, blocked, `action_required` | 3 | Resolve the blocker. |
+| Change between queued, requested, pending, starting, running, or `in_progress` | 10 | Inspect and resume. |
+| Another session owns this job | 75 | Reuse the owner. Avoid a second observer. |
+| Probe timeout or elapsed window | 124 | Inspect the event. Fix a stalled probe or resume the window. |
+
+Use `tm-focus monitor JOB` for the last saved observation. A snapshot is historical. Verify live state before acting. Private logs and counters remain under `~/.local/share/token-max-focus/observers` until you remove them. The unchanged count measures quiet checks inside a single command. It cannot establish avoided model turns or subscription savings. The optional wait classifier counts short empty yields followed by a matching resume and records associated uncached input and output. Compare equivalent workloads before estimating savings.
