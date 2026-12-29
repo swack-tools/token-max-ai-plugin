@@ -101,9 +101,15 @@ def main():
     focus_work.add_commands(sub)
     import focus_monitor
     focus_monitor.add_command(sub)
+    plan = sub.add_parser("wait-plan", help="Budget sequential waits in concurrent lanes")
+    plan.add_argument("--rounds", type=int, default=1)
+    plan.add_argument("lanes", nargs="+", help="Comma-separated sequential waits in ms")
     a = parser.parse_args()
     installed = Path(__file__).resolve().parent == ROOT.resolve()
     try:
+        if a.op == "wait-plan":
+            print(json.dumps(focus_monitor.wait_plan(a.rounds, a.lanes)))
+            return
         if a.op == "monitor":
             raise SystemExit(focus_monitor.run(a))
         if a.op in ("delta", "resume", "checkpoint", "verify"):

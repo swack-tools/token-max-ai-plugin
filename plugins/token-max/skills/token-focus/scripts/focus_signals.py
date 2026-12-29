@@ -120,3 +120,76 @@ def wait_event(state, kind, payload):
         # The running cell survives compaction. Only its matching resume counts.
         state.pop("call", None)
     return None
+
+
+def polling_event(state, kind, payload):
+    """Track empty returns resumed on the same cell, separately from wait_event."""
+    import json
+    import re
+    if kind in ("function_call", "custom_tool_call"):
+        pending = state.pop("empty", None)
+        state.pop("active", None)
+        name = payload.get("name")
+        raw = payload.get("input") or payload.get("arguments") or ""
+        cid = payload.get("call_id")
+        if not isinstance(raw, str):
+            return None
+        if name == "exec" and cid:
+            launch = bool(re.search(r"\bexec_command\s*\(", raw))
+            state["active"] = [cid, None, launch]
+        elif name == "wait":
+            try:
+                args = json.loads(raw)
+            except ValueError:
+                return None
+            cell = args.get("cell_id") if isinstance(args, dict) else None
+            if isinstance(cell, str) and cell:
+                if cid:
+                    state["active"] = [cid, cell, False]
+                if pending and pending[0] == cell:
+                    return pending[1]
+    elif kind in ("function_call_output", "custom_tool_call_output"):
+        active = state.get("active")
+        if not active or active[0] != payload.get("call_id"):
+            return None
+        del state["active"]
+        value = payload.get("output")
+        if not isinstance(value, str):
+            return None
+        match = re.fullmatch(r"Script running with cell ID (\S+)\nWall time "
+                             r"(\d+(?:\.\d+)?) seconds\nOutput:\s*", value)
+        if match:
+            cell, elapsed = match.groups()
+            if active[1] == cell:
+                state["empty"] = [cell, "short_resume" if float(elapsed) < 3 else "resume"]
+            elif active[2] and float(elapsed) < 3:
+                state["empty"] = [cell, "launch"]
+    elif kind in ("task_complete", "turn_aborted"):
+        state.clear()
+    return None
+
+
+def polling_summary(requests, launches, short, long):
+    """One rolling hour for one session. Candidates are not verified waste."""
+    total = launches + short + long
+    return dict(launch=launches, short_resume=short, resume=long,
+                per_100=round(100 * total / requests, 2) if requests else None,
+                alert=launches + short >= 5 or long >= 5)
+
+
+def polling_dashboard(rows, candidates, now):
+    """Aggregate five-minute buckets by session, matching the usage dashboard."""
+    from collections import Counter
+    requests = Counter()
+    totals = {}
+    end = now // 300 * 300
+    for timestamp, session, count in rows:
+        if end - 3300 <= timestamp <= end:
+            requests[session] += count
+    for timestamp, session, launch, short, long in candidates:
+        if end - 3300 <= timestamp <= end:
+            counts = totals.setdefault(session, [0, 0, 0])
+            for index, value in enumerate((launch, short, long)):
+                counts[index] += value
+    return {session: polling_summary(requests[session], *totals.get(session, [0]*3))
+            for session in requests.keys() | totals.keys()}
