@@ -2,7 +2,15 @@
 import hashlib
 
 
+def _expire_reset(state, now):
+    # Preserve the reminder identity and cumulative usage across idle periods.
+    if "reset_at" in state and now - state["reset_at"] >= 3600:
+        for key in ("reset_at", "after", "before"):
+            state.pop(key, None)
+
+
 def expire(state, now):
+    _expire_reset(state, now)
     cutoff = now - 3600
     for field in ("lines", "buckets", "detail", "resets"):
         state[field] = {k:v for k,v in state.get(field, {}).items()
@@ -92,6 +100,7 @@ def observe(state, t, event_type, payload, since=None, previous=None):
 def output(state, t, value):
     if not isinstance(value, (str, list)):
         return
+    _expire_reset(state, t)
     parts = [value] if isinstance(value, str) else [
         part.get("text", "") for part in value or [] if isinstance(part, dict)]
     row = bucket(state, t)
@@ -130,6 +139,7 @@ def output(state, t, value):
 
 
 def request(state, t, fresh, context):
+    _expire_reset(state, t)
     row = bucket(state, t)
     state["current"] = [t, context]
     row[3] += 1
