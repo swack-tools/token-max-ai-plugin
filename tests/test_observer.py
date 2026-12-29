@@ -80,3 +80,22 @@ class Observer(unittest.TestCase):
         rollout_evidence(state, dict(type="custom_tool_call_output",
                                      output="Output:\nprkit 0.7.2 (Token Max) · Made by swack-tools\n"))
         self.assertEqual(state["runtime"], "0.7.2")
+
+    def test_termination_is_not_a_resume(self):
+        from focus_signals import polling_event, wait_event
+        result = dict(call_id="a", output="Script running with cell ID c\nWall time 1.0 seconds\nOutput:\n")
+        cancel = dict(call_id="x", name="wait", arguments=json.dumps(dict(cell_id="c", terminate=True)))
+        for _ in range(5):
+            self.send(120, "exec")
+            self.send(121, "result", seconds=1)
+            self.assertIsNone(observer_event(self.state, "function_call", cancel, 122, 100))
+            self.assertEqual(self.state["cells"], {})
+            self.assertEqual(self.state["calls"], {})
+        for detect, raw in [(polling_event, "tools.exec_command({})"),
+                            (wait_event, LOOP.replace("65000", "1000"))]:
+            state = {}
+            detect(state, "custom_tool_call", dict(call_id="a", name="exec", input=raw))
+            detect(state, "custom_tool_call_output", result)
+            self.assertTrue(state)
+            self.assertIsNone(detect(state, "function_call", cancel))
+            self.assertFalse(state)

@@ -83,7 +83,7 @@ def wait_event(state, kind, payload):
                 args = json.loads(raw)
             except ValueError:
                 return None
-            if isinstance(args, dict) and args.get("cell_id") == previous[0]:
+            if isinstance(args, dict) and not args.get("terminate") and args.get("cell_id") == previous[0]:
                 return ("premature", *previous[1:])
         if payload.get("name") != "exec" or not payload.get("call_id"):
             return None
@@ -143,7 +143,7 @@ def polling_event(state, kind, payload):
             except ValueError:
                 return None
             cell = args.get("cell_id") if isinstance(args, dict) else None
-            if isinstance(cell, str) and cell:
+            if isinstance(cell, str) and cell and not args.get("terminate"):
                 if cid:
                     state["active"] = [cid, cell, False]
                 if pending and pending[0] == cell:
@@ -277,6 +277,9 @@ def observer_event(state, kind, payload, now, rollout):
             return None
         cell = args.get("cell_id") if isinstance(args, dict) else None
         if not isinstance(cell, str) or not cell:
+            return None
+        if args.get("terminate"):
+            cells.pop(cell, None)
             return None
         record = cells.pop(cell, dict(start=None, cell=cell, streak=0, risk=False))
         record["continued"] = True
