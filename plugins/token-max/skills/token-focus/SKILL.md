@@ -25,9 +25,9 @@ Respect repository rules and sensitive data. Tools use UTF-8 files up to 1 MiB a
 
 ### Concurrent jobs
 
-For predictable commands, start with a 30-second inner launch wait and at least 40 seconds outside. Preserve interactive prompts and cancellation. For existing jobs, run `tm-focus wait-plan --rounds 6 55000 55000` for two parallel lanes. Each lane lists sequential waits separated by commas. Use the longest lane times the rounds plus at least ten seconds. Allow extra time for other work. Split at host limits. Resume the same cell with the remaining budget and headroom. After an empty return, double a short continuation wait up to the remaining authorized duration. Never delay handling output or failures.
+For predictable commands, start with a 30-second inner launch wait and at least 40 seconds outside. Preserve interactive prompts and cancellation. For existing jobs, run `tm-focus wait-plan 55000,110000,165000 55000,110000,165000` for two parallel lanes. Each lane lists sequential waits separated by commas. Use the longest lane times the rounds plus at least ten seconds. Allow extra time for other work. Split at host limits. Resume the same cell with the remaining budget and headroom. After an empty return, double a short continuation wait up to the remaining authorized duration. Never delay handling output or failures.
 
-Use this Codex helper inside one exec cell for independent existing processes only. Pass unique numeric session IDs to `await observeJobs(ids)` with a 340000 ms outer yield for six rounds. Resume the cell after each event until all lanes return. Follow up on each pending job, including tool errors. Keep one observer per job and retain full evidence separately.
+Default to `observeJobs` for one or more independent existing Codex processes when completion events are unavailable. Use one exec cell. Each lane backs off independently after empty waits. The three waits total 330 seconds. Use a shorter bounded plan when authorization requires it. Pass unique numeric session IDs to `await observeJobs(ids)` with a 340000 ms outer yield for three rounds. Resume the cell after each event until all lanes return. Follow up on each pending job, including tool errors. Keep one observer per job and retain full evidence separately.
 
 ```js
 async function observeJobs(ids) {
@@ -35,9 +35,10 @@ async function observeJobs(ids) {
       !ids.every(Number.isSafeInteger)) throw Error("Check session IDs");
   await Promise.all(ids.map(async session_id => {
     try {
-      for (let round = 1; round <= 6; round++) {
-        const result = await tools.write_stdin({session_id, chars:"", yield_time_ms:55000});
-        if (result.exit_code != null || result.output || result.session_id !== session_id || round === 6) {
+      const waits = [55000, 110000, 165000];
+      for (const [index, yield_time_ms] of waits.entries()) {
+        const result = await tools.write_stdin({session_id, chars:"", yield_time_ms});
+        if (result.exit_code != null || result.output || result.session_id !== session_id || index === waits.length - 1) {
           text({session_id, result});
           await yield_control();
           return;

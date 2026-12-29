@@ -193,3 +193,143 @@ def polling_dashboard(rows, candidates, now):
                 counts[index] += value
     return {session: polling_summary(requests[session], *totals.get(session, [0]*3))
             for session in requests.keys() | totals.keys()}
+
+
+def loop_risk(source):
+    """Conservative hint for literal counted loops and open-ended empty waits."""
+    import json
+    import re
+    if "write_stdin" not in source:
+        return False
+    outer = re.match(r'^\s*//\s*@exec:\s*(\{[^\n]*\})', source)
+    try:
+        limit = json.loads(outer[1]).get("yield_time_ms", 30000) if outer else 30000
+    except ValueError:
+        return False
+    if not isinstance(limit, (float, int)):
+        return False
+    wait = re.search(r'write_stdin\s*\(\s*\{([^{}]{1,1024})\}', source)
+    if not wait or not re.search(r"""["']?chars["']?\s*:\s*(?:""|'')""", wait[1]):
+        return False
+    duration = re.search(r"""["']?yield_time_ms["']?\s*:\s*(\d{1,6})\b""", wait[1])
+    if not duration:
+        return False
+    prefix = source[max(0, wait.start()-512):wait.start()]
+    loop = re.search(r'for\s*\(\s*(?:let|var)\s+(\w+)\s*=\s*0\s*;\s*\1\s*<\s*'
+                     r'(\d{1,6})\s*;\s*(?:\1\+\+|\+\+\1)\s*\)[^}]*$', prefix)
+    if loop:
+        return int(loop[2]) * int(duration[1]) + 10000 > limit
+    return bool(re.search(r'while\s*\([^)]{0,180}\b(?:session_id|true)\b',
+                          source[max(0, wait.start()-256):wait.end()+256]))
+
+
+def observer_event(state, kind, payload, now, rollout):
+    """Process ordered Codex records per thread. Keep opaque IDs and timing only."""
+    import json
+    import re
+    if kind in ("task_complete", "turn_aborted"):
+        state.clear()
+        return None
+    if kind not in ("function_call", "custom_tool_call", "function_call_output",
+                    "custom_tool_call_output"):
+        return None
+    cid = payload.get("call_id")
+    if not isinstance(cid, str) or not cid:
+        return None
+    calls = state.setdefault("calls", {})
+    cells = state.setdefault("cells", {})
+    for table in (calls, cells):
+        while len(table) > 128:
+            del table[next(iter(table))]
+    if kind.endswith("_output"):
+        record = calls.pop(cid, None)
+        value = payload.get("output")
+        if not record or not isinstance(value, str):
+            return None
+        match = re.match(r"Script running with cell ID (\S+)\nWall time "
+                         r"(\d+(?:\.\d+)?) seconds\nOutput:(.*)\Z", value, re.S)
+        if not match:
+            return None
+        cell, elapsed, output = match.groups()
+        if record["cell"] and record["cell"] != cell:
+            return None
+        record["cell"] = cell
+        if output.strip():
+            record.update(streak=0, empty=None)
+        else:
+            record["empty"] = "resume" if record["continued"] else "initial"
+            record["seconds"] = float(elapsed)
+        cells[cell] = record
+        return None
+    raw = payload.get("input") or payload.get("arguments") or ""
+    if not isinstance(raw, str):
+        return None
+    name = payload.get("name")
+    if name == "exec":
+        risk = loop_risk(raw)
+        calls[cid] = dict(start=now, cell=None, streak=0, continued=False, risk=risk)
+        if risk:
+            return dict(event="loop", phase="new" if now >= rollout else "before")
+    elif name == "wait":
+        try:
+            args = json.loads(raw)
+        except ValueError:
+            return None
+        cell = args.get("cell_id") if isinstance(args, dict) else None
+        if not isinstance(cell, str) or not cell:
+            return None
+        record = cells.pop(cell, dict(start=None, cell=cell, streak=0, risk=False))
+        record["continued"] = True
+        calls[cid] = record
+        event = record.pop("empty", None)
+        if event:
+            if event == "resume":
+                record["streak"] += 1
+            start = record["start"]
+            phase = ("before" if now < rollout else "unknown" if start is None else
+                     "inherited" if start < rollout else "new")
+            return dict(event=event, phase=phase, seconds=record["seconds"],
+                        streak=record["streak"], risk=record["risk"])
+    return None
+
+
+def observer_summary(events):
+    """Summarize an already windowed session. Only new cells trigger alerts."""
+    counts = dict(before=0, inherited=0, unknown=0, new=0, initial=0, resume=0,
+                  fast=0, loops=0, peak=0)
+    for event in events:
+        phase = event["phase"]
+        if event["event"] == "loop":
+            counts["loops"] += int(phase == "new")
+            continue
+        counts[phase] += 1
+        if phase == "new":
+            counts[event["event"]] += 1
+            counts["fast"] += int(event["seconds"] < 3)
+            counts["peak"] = max(counts["peak"], event["streak"])
+    counts["alert"] = bool(counts["loops"] or counts["fast"] >= 5 or counts["peak"] >= 3)
+    return counts
+
+
+def rollout_evidence(state, payload):
+    """Keep delivery, catalog availability, and reported runtime versions distinct."""
+    import re
+    role = payload.get("role")
+    if role in ("developer", "user"):
+        for part in payload.get("content") or []:
+            if not isinstance(part, dict) or not isinstance(part.get("text"), str):
+                continue
+            text = part["text"]
+            if role == "developer" and "skills" in text:
+                match = re.search(r"/token-max/(\d+\.\d+\.\d+)/skills\b", text)
+                if match:
+                    state["catalog"] = match[1]
+            if role == "user" and "AGENTS.md instructions" in text and "Default to observeJobs" in text:
+                state["policy"] = True
+    elif payload.get("type") in ("function_call_output", "custom_tool_call_output"):
+        output = payload.get("output")
+        if isinstance(output, str):
+            match = re.search(r"(?m)^prkit (\d+\.\d+\.\d+) \(Token Max\) · Made by swack-tools$",
+                              output)
+            if match:
+                state["runtime"] = match[1]

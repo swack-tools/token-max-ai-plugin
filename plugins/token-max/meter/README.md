@@ -91,3 +91,13 @@ Use `tm-focus monitor JOB` for the last saved observation. A snapshot is histori
 For opt-in dashboards, give `focus_signals.polling_event(state, kind, payload)` separate state per session and feed ordered tool calls and results. Count a launch only after an empty return under three seconds and an immediate same-cell resume. Count further empty continuations by duration. Intervening calls break the pair. A long empty resume can reflect a host limit. Treat these counts as investigation candidates. Keep the earlier `wait_event` metric separate.
 
 Call `polling_summary(requests, launches, short, long)` for each session over the last hour. Display candidates per 100 requests and alert at five fast candidates or five longer continuations. Inspect evidence before changing waits. Compare context recovery and model switches on similar tasks before changing compaction settings. Preserve tests and independent review.
+
+### Session rollout
+
+Use `observer_event(state, kind, payload, now, rollout)` with ordered records, a private state per thread, and Unix seconds. Include calls, results, task completion, and aborts. Keep the rollout boundary stable for a replay. Group the returned events by session over the last hour with `observer_summary`. This counts empty returns at any duration only after a matching resume. Timing hints cover simple literal loops. They cannot parse arbitrary JavaScript or establish waste. A cell can represent multiple jobs. A new cell can continue an older process.
+
+Show activity before rollout, inherited cells, unknown origins, and new cells separately. Only new cells trigger regression alerts for a suspected loop mismatch, five rapid returns, or three consecutive empty resumes on one cell. Inspect the actual job before intervening. Keep the older polling series separate.
+
+Feed instruction messages and tool results to `rollout_evidence`. Display the last reported PR Kit version, skill catalog, delivered policy, and independently metered helper use separately. An output line can quote an older run. Missing evidence means unknown.
+
+Run `node scripts/benchmark_waits.mjs` from the repository root. Nine simulated failure times from 1 to 330 seconds produced 24 fixed 55-second waits versus 17 adaptive waits. Returning to the model after every fixed wait would generate 15 empty turns. The helper and ideal completion events produced zero under a single uninterrupted outer window. Both fixed and adaptive waits can finish early on exit. Host yields and workload changes affect real results. This simulation measures no subscription savings.

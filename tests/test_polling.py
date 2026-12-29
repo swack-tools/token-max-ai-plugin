@@ -58,9 +58,9 @@ class Polling(unittest.TestCase):
         code = (ROOT/"SKILL.md").read_text().split("```js\n")[1].split("```")[0]
         subprocess.run(["node", "--input-type=module", "-e", code + """
           import assert from "node:assert/strict";
-          const events=[], calls=[0,0,0,0], text=v=>events.push(v), yield_control=async()=>{};
-          const tools={write_stdin:async ({session_id:id})=>{
-            calls[id]++;
+          const waits=[], events=[], calls=[0,0,0,0], text=v=>events.push(v), yield_control=async()=>{};
+          const tools={write_stdin:async ({session_id:id,yield_time_ms})=>{
+            calls[id]++; if(id===3) waits.push(yield_time_ms);
             if(id===0) throw Error("probe");
             if(id===1) return {exit_code:1};
             if(id===2) return {session_id:id,output:"change"};
@@ -68,8 +68,9 @@ class Polling(unittest.TestCase):
           }};
           await assert.rejects(observeJobs([1,1]));
           await observeJobs([0,1,2,3]);
-          assert.deepEqual(calls,[1,1,1,6]);
+          assert.deepEqual(calls,[1,1,1,3]);
           assert.equal(events.length,4);
+          assert.deepEqual(waits,[55000,110000,165000]);
           assert.match(events.find(v=>v.session_id===0).error,/probe/);
         """], check=True)
 
