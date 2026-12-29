@@ -81,13 +81,17 @@ def recovery_status(d, now):
         state = json.loads(row[0])
         detail = signals.recovery(state, now)
         repeated = signals.summarize(state, now)[1]
+        truncated = detail["truncated"]
+        measured = detail.get("truncated_measured", 0)
+        marker_note = (f"{detail['truncated_repeated']:,} in truncated results ({measured}/{truncated} measured)"
+                       if measured else f"{truncated} truncation markers")
         return [
             "This Codex thread · past hour · overlapping diagnostics, do not sum",
             "Summaries {summaries}/{resets} matched · {summary_input:,} fresh · {summary_output:,} output".format(**detail),
             "After reset · first {first:,} fresh ({first_count}) · second {second:,} fresh ({second_count})".format(**detail),
             f"Repeated characters {repeated:,} · " +
-            "{cross:,} across reset ({early:,} within 5 min, {later:,} later) · {truncated} truncation markers".format(
-                later=detail["cross"]-detail["early"], **detail),
+            "{cross:,} across reset ({early:,} within 5 min, {later:,} later) · ".format(
+                later=detail["cross"]-detail["early"], **detail) + marker_note,
         ]
     except (sqlite3.Error, ValueError, TypeError, AttributeError, OSError, ImportError, KeyError):
         return []
