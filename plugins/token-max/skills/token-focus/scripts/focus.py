@@ -97,14 +97,24 @@ def main():
         g.add_argument("--end", type=int)
         g.add_argument("--match")
         p.add_argument("--radius", type=int, default=12)
+    import focus_work
+    focus_work.add_commands(sub)
     a = parser.parse_args()
     installed = Path(__file__).resolve().parent == ROOT.resolve()
     try:
+        if a.op in ("delta", "resume", "checkpoint", "verify"):
+            work_root = ROOT if installed else ROOT.with_name("token-max-focus")
+            raise SystemExit(focus_work.run(a, work_root, installed))
         if a.op == "status":
             if not installed:
                 parser.error("Use the optional meter installation for status.")
             import focus_meter
             print(focus_meter.status())
+            report = ROOT / "signals.txt"
+            if report.is_file():
+                import time
+                if 0 <= time.time() - report.stat().st_mtime < 300:
+                    print(report.read_text()[:1200])
             return
         if a.op == "search":
             if a.offset < 0 or not a.literal:

@@ -1,0 +1,160 @@
+"""Private snapshots and validation evidence for Token Focus."""
+import difflib
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+LIMIT = 1024 * 1024
+PREVIEW = 2400
+FIELDS = ("goal", "helpers", "decisions", "completed", "evidence", "risks", "next", "gates")
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def scope(key):
+    identity = next((os.environ[k] for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID",
+                    "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID") if os.getenv(k)), "")
+    return digest(json.dumps([identity, str(Path.cwd()), key]).encode())
+
+
+def add_commands(sub):
+    for op in ("delta", "checkpoint", "resume", "verify"):
+        cmd = sub.add_parser(op)
+        cmd.add_argument("key")
+        if op == "delta":
+            cmd.add_argument("path", type=Path)
+        if op == "verify":
+            cmd.add_argument("--check", action="append", required=True,
+                             help="Explicit JSON argument array for one independent check")
+
+
+def snapshot(folder, content):
+    target = folder / digest(content)
+    if not target.exists():
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
+            tmp.write(content)
+        os.replace(tmp.name, target)
+    if digest(target.read_bytes()) != target.name:
+        raise ValueError("Snapshot integrity check failed.")
+    return target
+
+
+def changes(old, new):
+    if old is None:
+        return "first", new[:PREVIEW], len(new) > PREVIEW
+    if old == new:
+        return "unchanged", "", False
+    a, b = old.splitlines(True), new.splitlines(True)
+    if len(a) + len(b) > 20000:
+        return "changed", "Large diff. Compare the two evidence files.", True
+    parts = difflib.unified_diff(a, b, "previous", "current", n=2)
+    text = ""
+    for piece in parts:
+        text += piece if piece.endswith("\n") else piece + "\n\\ No newline\n"
+        if len(text) > PREVIEW:
+            return "changed", text[:PREVIEW], True
+    return "changed", text, False
+
+
+def checks(values):
+    if len(values) > 32:
+        raise ValueError("Split batches larger than 32 checks.")
+    commands = [json.loads(x) for x in values]
+    for cmd in commands:
+        if not isinstance(cmd, list) or not cmd or not all(
+                isinstance(x, str) and "\0" not in x for x in cmd) or not cmd[0]:
+            raise ValueError("Each check needs a nonempty JSON argument array.")
+    return commands
+
+
+def verify(folder, commands, previous):
+    run = Path(tempfile.mkdtemp(prefix="run-", dir=folder))
+    rows = []
+    for index, command in enumerate(commands, 1):
+        start = time.monotonic()
+        path = run / f"{index}.log"
+        with path.open("xb") as out:
+            try:
+                code = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=out,
+                                      stderr=subprocess.STDOUT, check=False).returncode
+            except OSError as exc:
+                out.write(f"Could not launch check (errno {exc.errno})\n".encode())
+                code = 125
+        hasher = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(65536), b""):
+                hasher.update(block)
+        rows.append(dict(index=index, command=digest(json.dumps(command).encode()),
+                         output=hasher.hexdigest(), code=code, bytes=path.stat().st_size,
+                         seconds=round(time.monotonic()-start, 3)))
+    manifest = run / "manifest.json"
+    manifest.write_text(json.dumps(rows, indent=2))
+    prior = json.loads(previous.read_text()) if previous else []
+    changed = [row["index"] for i, row in enumerate(rows)
+               if i >= len(prior) or any(row[k] != prior[i][k] for k in ("code", "command", "output"))]
+    failed = {row["index"]:row["code"] for row in rows if row["code"]}
+    result = dict(checks=len(rows), failed=failed, changed=changed, removed=max(0,len(prior)-len(rows)))
+    code = next(iter(failed.values()), 0)
+    return manifest, result, 128-code if code < 0 else code
+
+
+def run(args, root, installed):
+    import fcntl
+    folder = root / "work" / scope(args.key)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    pointer = folder / ("checkpoint" if args.op == "resume" else args.op)
+    with (folder / (pointer.name + ".lock")).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Key busy. Reuse the current observer.") from None
+        previous = folder / pointer.read_text() if pointer.exists() else None
+        if args.op == "resume":
+            if not previous:
+                raise ValueError("No checkpoint for this key, session and directory.")
+            print(previous.read_text())
+            return 0
+        code = 0
+        if args.op == "verify":
+            path, result, code = verify(folder, checks(args.check), previous)
+        elif args.op == "checkpoint":
+            raw = sys.stdin.buffer.read(8193)
+            if len(raw) > 8192:
+                raise ValueError("Checkpoint exceeds 8192 bytes.")
+            note = json.loads(raw)
+            if not isinstance(note, dict) or set(note) != set(FIELDS) or not all(
+                    isinstance(v, str) and v.strip() for v in note.values()):
+                raise ValueError("Supply nonempty text fields: " + ", ".join(FIELDS))
+            path = snapshot(folder, json.dumps(note, ensure_ascii=False, indent=2).encode())
+            result = dict(saved=True)
+        else:
+            if not args.path.is_file():
+                raise ValueError("Choose a regular UTF-8 file.")
+            with args.path.open("rb") as stream:
+                data = stream.read(LIMIT+1)
+            if len(data) > LIMIT or b"\0" in data:
+                raise ValueError("Use compact-read for large files. Exclude binary data.")
+            full = data.decode()
+            path = snapshot(folder, data)
+            status, text, truncated = changes(previous.read_bytes().decode() if previous else None, full)
+            result = dict(status=status, text=text, truncated=truncated)
+        result.update(evidence=str(path), previous=str(previous) if previous else None)
+        tmp = pointer.with_suffix(".tmp")
+        tmp.write_text(str(path.relative_to(folder)))
+        os.replace(tmp, pointer)
+        payload = json.dumps(result, ensure_ascii=False)
+        print(payload, flush=True)
+        if args.op == "delta" and installed and full:
+            try:
+                import focus_meter
+                focus_meter.record("read", full, payload)
+            except Exception:
+                pass  # Telemetry must never change the command result.
+        return code

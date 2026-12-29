@@ -137,6 +137,7 @@ tm-focus status
 
 Use `tm-focus` (installed by `setup_meter.py`) for metered lookups, or run `python3 plugins/token-max/skills/token-focus/scripts/focus.py` directly without the meter. Read the [Token Focus guide](https://token-max.swacktech.com/#token-focus).
 
+- **Compare validation runs.** Use `tm-focus delta KEY FILE` for changed lines, `verify` for independent checks, and `checkpoint` and `resume` to preserve handoffs. These opt-in commands retain private snapshots and logs. See [storage and limits](plugins/token-max/meter/README.md#validation-evidence).
 - **Right-size reads.** Read `<250`-line files once in full when making several edits; on `>=250`-line files, search first and read non-overlapping slices instead of truncating `cat`.
 - **Use one blocking wait.** Wait with `prkit watch` (or one bounded loop) rather than polling logs every few seconds across chat turns.
 - **Checkpoint before big model switches.** Save a short handoff note and start fresh around `150k–200k` context tokens in multi-model workflows so model switches do not resend `350k+` uncached tokens.

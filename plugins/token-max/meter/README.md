@@ -57,3 +57,13 @@ Use ~/.local/bin/tm-focus in any repo. The shared token-focus skill explains sea
 
 The collector runs silently. Only the menu bar and explicit command-line reports display usage.
 PR Kit compares normalized full PR snapshots with emitted JSON, including individual watch polls. Its read comparator uses selected text before numbering. Continuation pages count against the reduction. The menu bar defaults to `24h` and tracks whichever period you select (`1h`, `24h`, or `All`). Hover over any **By skill** row to pop out a floating per-harness breakdown card without stealing window focus; scrolling immediately dismisses it. Click Guide for these notes.
+
+## Validation evidence
+
+On macOS and Linux, use `tm-focus delta KEY FILE` for a regular UTF-8 file up to 1 MiB. Compare saved outputs from quiet-monitor or PR Kit without repeating a probe. A preview has a limit of 2,400 characters. Open both evidence files for complete review.
+
+Use `tm-focus verify KEY --check '["python3","-m","unittest"]'` for independent checks that require no input. Repeat the option up to 32 times. Each check runs once in order even after failures. The command returns the first failure code. It saves combined logs and a manifest with timings, hashes, and exit codes. Changed indices compare exact bytes and argument hashes. Unchanged results still require validation. Avoid nested monitors.
+
+For `tm-focus checkpoint KEY`, send a JSON object up to 8 KiB on standard input. Use nonempty text fields for `goal`, `helpers`, `decisions`, `completed`, `evidence`, `risks`, `next`, and `gates`. Use `tm-focus resume KEY` to retrieve it. Keep keys unique in a shared directory if no session ID exists.
+
+The installed commands keep private files in `~/.local/share/token-max-meter/work`. Standalone commands use `~/.local/share/token-max-focus/work`. Resume with the same command installation. Files remain until you remove them. Exclude secrets. No evidence goes into the distribution. A local collector can use `focus_signals.py` to track repeated lines, request bursts, and fresh input after compaction. The optional status summary expires in five minutes. Treat the signals as inspection prompts. Preserve tests, CI, evidence, and independent review.
