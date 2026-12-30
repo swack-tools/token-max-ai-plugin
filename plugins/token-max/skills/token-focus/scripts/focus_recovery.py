@@ -30,6 +30,8 @@ def commands(sub):
     p.add_argument("--cursor", help="Continue a previous page of this exact selection")
     options(p)
     p.add_argument("--context", help="Unique turn and context label for scoped overlap")
+    p.add_argument("--page-bytes", type=int,
+                   help="Limit numbered row bytes per page, excluding metadata")
     p.add_argument("--reuse", help="Receipt from a fully inspected page in the same context")
     p = sub.add_parser("compare", help="Compare each file to the same explicit baseline")
     p.add_argument("baseline", type=Path)
@@ -164,6 +166,8 @@ def ranges(args, root):
     if not identity["revision"]:
         raise ValueError("Name the revision. Use read for untracked access.")
     context = label(args.context)
+    if args.page_bytes is not None and not 1 <= args.page_bytes <= PAGE:
+        raise ValueError("Choose a row budget of 1 to 5000 bytes.")
     if args.reuse and not context:
         raise ValueError("Reuse needs a unique turn and context.")
     result = dict(files=[], next=None, shadow_only=not args.reuse)
@@ -226,10 +230,11 @@ def ranges(args, root):
                         offset += 1
                         continue
                     line = lines[name][n-1]
-                    cost = len(json.dumps([n, line], ensure_ascii=False)) + 1
-                    if size + cost > PAGE:
+                    encoded = json.dumps([n, line], ensure_ascii=False)
+                    cost = len(encoded.encode() if args.page_bytes else encoded) + 1
+                    if size + cost > (args.page_bytes or PAGE):
                         if not size:
-                            raise ValueError("Long line. Use compact-read.")
+                            raise ValueError("Long line. Increase the row budget or use compact-read.")
                         result["next"] = _cursor(seed, offset)
                         break
                     size += cost

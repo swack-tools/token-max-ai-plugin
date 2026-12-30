@@ -144,7 +144,7 @@ Use `tm-focus` (installed by `setup_meter.py`) for metered lookups, or run `pyth
 - **Right-size reads.** Read `<250`-line files once in full when making several edits; on `>=250`-line files, search first and read non-overlapping slices instead of truncating `cat`.
 - **Use one blocking wait.** Wait with `prkit watch` (or one bounded loop) rather than polling logs every few seconds across chat turns.
 - **Prepare for compaction.** Around 100k input tokens, save a checkpoint at the next safe boundary. Keep the current model and compaction settings. Pin the revision, files, and next unchecked step. On resume, verify changing state.
-- **Plan reads.** Use `tm-focus ranges` to combine overlapping line ranges within a request. It always returns the requested text across pages. Give independent reviewers separate keys. Use `tm-focus compare BASELINE VARIANT...` to compare each saved run to one baseline. Run every required check for every variant.
+- **Plan reads.** Use `tm-focus ranges` to combine overlapping line ranges within a request. By default, it returns every line. In Token Max 0.7.7, give a unique context label and pass `--reuse RECEIPT` only for a fully inspected page still in context. Refresh saved diffs before reading them. Follow the latest `--cursor` without repeating the ranges. After compaction, use `resume --brief` to find pending work. Never continue past a truncated page. Give independent reviewers separate keys. Use `tm-focus compare BASELINE VARIANT...` to compare each saved run to one baseline. Run every required check for every variant.
 
 ## PR Kit
 
@@ -193,11 +193,14 @@ vale .
 python3 scripts/check_catalog_info.py
 python3 scripts/benchmark.py --output site/benchmark.txt
 python3 scripts/benchmark_prkit.py --output site/benchmark-prkit.txt
+python3 scripts/benchmark_reuse.py
 python3 -m unittest discover -s tests
 git archive --format=zip "$(git write-tree):plugins/token-max" > site/token-max.zip
 python3 scripts/check_site.py
 node --check site/site.js
 python3 scripts/package_release.py "$(mktemp -d)"
 ```
+
+The reuse benchmark counts command and output tokens on identical local inputs. It verifies every selected line. Pass `--baseline PATH` for a trusted previous checkout. Receipts vary in length after tokenization. These figures exclude the model and account billing.
 
 See [release and GitHub Pages instructions](https://token-max.swacktech.com/#hosting) for signed tag publishing and deployment setup.
