@@ -58,11 +58,17 @@ def checkpoint_hint():
             state = json.loads(row[0])
             window = state.get("window", "initial")
             stamp, tokens = state.get("current", (0, 0))
-            if row[1] == window or tokens < 100000 or not 0 <= time.time()-stamp < 300:
+            if row[1] == window or not 0 <= time.time()-stamp < 300:
+                return None
+            signals = meter._focus_module()
+            flags = signals.pressure(state, time.time(), signals.configured_limit())["alerts"]
+            if tokens < 100000 and not flags:
                 return None
             claimed = d.execute("""update focus_health set notified=?
                 where sid=? and data=? and notified is ?""", (window, sid, row[0], row[1])).rowcount
         if claimed:
+            if flags:
+                return ("Input ≥100k. " if tokens >= 100000 else "") + ", ".join(flags) + ". At a safe boundary checkpoint and assess handoff. Keep all checks and reviews."
             return "Input ≥100k. At the next safe boundary use tm-focus checkpoint with revision, evidence and next unread spans. Keep all checks and reviews."
     except (sqlite3.Error, ValueError, TypeError, AttributeError, OSError):
         return None
@@ -80,6 +86,7 @@ def recovery_status(d, now):
         signals = meter._focus_module()
         state = json.loads(row[0])
         detail = signals.recovery(state, now)
+        stats = signals.pressure(state, now, signals.configured_limit())
         repeated = signals.summarize(state, now)[1]
         truncated = detail["truncated"]
         measured = detail.get("truncated_measured", 0)
@@ -87,6 +94,9 @@ def recovery_status(d, now):
                        if measured else f"{truncated} truncation markers")
         return [
             "This Codex thread · past hour · overlapping diagnostics, do not sum",
+            *([", ".join(stats["alerts"])] if stats["alerts"] else []),
+            "Retained {retained:,} · recovery {recovery_input:,} of {fresh_input:,} measured fresh input · "
+            "images {images} ({duplicate_images} repeats)".format(**stats),
             "Summaries {summaries}/{resets} matched · {summary_input:,} fresh · {summary_output:,} output".format(**detail),
             "After reset · first {first:,} fresh ({first_count}) · second {second:,} fresh ({second_count})".format(**detail),
             f"Repeated characters {repeated:,} · " +

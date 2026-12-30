@@ -12,6 +12,8 @@ def _expire_reset(state, now):
 def expire(state, now):
     _expire_reset(state, now)
     cutoff = now - 3600
+    if "image_seen" in state:
+        state["image_seen"] = {k:v for k,v in state["image_seen"].items() if cutoff < v <= now}
     for field in ("lines", "buckets", "detail", "resets"):
         state[field] = {k:v for k,v in state.get(field, {}).items()
                         if (v if field in ("lines", "resets") else int(k)+60) > cutoff}
@@ -109,6 +111,21 @@ def output(state, t, value):
     if not isinstance(value, (str, list)):
         return
     _expire_reset(state, t)
+    if isinstance(value, list):
+        for part in value:
+            if not isinstance(part, dict) or part.get("type") not in ("input_image", "image"):
+                continue
+            url = part.get("image_url")
+            if not isinstance(url, str) or not url.startswith("data:image/"):
+                continue
+            key = hashlib.sha256(url.encode("utf8", "replace")).hexdigest()[:32]
+            seen = state.setdefault("image_seen", {})
+            prior = seen.pop(key, None)
+            _add(state, t, images=1, large_images=int(len(url) >= 262144),
+                 duplicate_images=int(prior is not None and 0 <= t-prior < 3600))
+            seen[key] = t
+            if len(seen) > 128:
+                del seen[next(iter(seen))]
     parts = [value] if isinstance(value, str) else [
         part.get("text", "") for part in value or [] if isinstance(part, dict)]
     row = bucket(state, t)
@@ -155,6 +172,13 @@ def request(state, t, fresh, context):
     _expire_reset(state, t)
     row = bucket(state, t)
     state["current"] = [t, context]
+    _add(state, t, fresh_input=fresh, measured_requests=1)
+    if state.get("after", 0):
+        _add(state, t, recovery_input=fresh)
+        if state["after"] == 2:
+            _add(state, t, first_context=context, first_fresh=fresh, measured_first=1,
+                 cold=int(fresh >= 20000 and fresh * 2 >= context))
+            state["last_retained"] = [t, context]
     row[3] += 1
     if state.get("after", 0):
         stage = "first" if state["after"] == 2 else "second"
@@ -551,3 +575,42 @@ def read_evidence(state, output):
         for key, value in (("read_pages", 1), ("read_overlap", repeat),
                            ("read_reused", used), ("read_fallback", int("fallback" in page))):
             state[key] = state.get(key, 0) + value
+
+def pressure(state, now, limit=None):
+    """Report only observed input. Never infer a provider charge or change settings."""
+    expire(state, now)
+    keys = ("measured_requests", "fresh_input", "recovery_input", "cold", "first_context",
+            "first_fresh", "measured_first", "images", "large_images", "duplicate_images")
+    totals = {k: sum(row.get(k, 0) for row in state["detail"].values()) for k in keys}
+    recent = sum(0 <= now-t < 1800 for t in state.get("resets", {}).values())
+    stamp, retained = state.get("last_retained", (0, 0))
+    if not 0 <= now-stamp < 3600:
+        retained = 0
+    alerts = []
+    if type(limit) is int and limit > 0 and retained * 10 > limit * 7:
+        alerts.append("High retained context")
+    if recent >= 3:
+        alerts.append("Frequent resets")
+    if totals["recovery_input"] * 10 > totals["fresh_input"] * 3:
+        alerts.append("High recovery share")
+    if totals["cold"] >= 2:
+        alerts.append("Repeated low cache hits")
+    if totals["duplicate_images"] or totals["large_images"]:
+        alerts.append("Check image evidence")
+    return dict(**totals, recent=recent, retained=retained, alerts=alerts)
+
+
+def configured_limit():
+    import os
+    from pathlib import Path
+    try:
+        import tomllib
+        root = Path(os.getenv("CODEX_HOME") or Path.home()/".codex")
+        with (root/"config.toml").open("rb") as stream:
+            config = tomllib.load(stream)
+        value = config.get("model_auto_compact_token_limit")
+        if type(value) is int and value > 0 and config.get("model_auto_compact_token_limit_scope") == "total":
+            return value
+    except (ImportError, OSError, ValueError):
+        pass
+    return None
