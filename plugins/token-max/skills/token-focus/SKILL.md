@@ -23,6 +23,10 @@ Use ~/.local/bin/tm-focus (or python3 scripts/focus.py relative to this skill fo
 
 Respect repository rules and sensitive data. Tools use UTF-8 files up to 1 MiB and literal ripgrep searches. Narrow oversized searches. Measurements are optional and local. Never rerun a command solely for credit.
 
+- Run trusted, nonsensitive text reports that need no input with `tm-focus report TURN-RESET -- PROGRAM ARG...`. Use a unique key for each stream and reset. Every call runs the program. Successful UTF-8 reports up to 1 MiB show a preview, changes, or an unchanged status. Inspect both files for truncated changes. Inspect every failure in full. Use fresh output for independent review.
+- After compaction, use `tm-focus resume KEY --pending` with the original revision, base, and reviewer to group unchanged files without pending ranges. Check live state and delivery. Use `--brief` for the complete file list.
+- For overlapping reads, start with `tm-focus lines FILE 1 40 TURN-RESET`. After inspecting the full page in the same context, pass its receipt to `tm-focus lines FILE 35 70 TURN-RESET --ack=RECEIPT`. Verify reused spans and new lines. Continue with the same selection and acknowledgment until the cursor ends. Use fresh reads after edits, resets, or uncertainty and for independent reviews.
+
 ## Monitoring
 
 - Prefer completion events. In Codex, align the outer tool yield with the full inner wait plus headroom. For a 55,000 ms empty-input wait use at least 65,000 ms outside. Avoid a one-second yield followed by an immediate resume. If the host returns early, continue the same cell with a long wait. Never launch a duplicate. Inspect exits, errors, and changed output immediately.

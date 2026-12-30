@@ -8,7 +8,7 @@
       "name": "token-max",
       "source": "./plugins/token-max",
       "description": "Audit token use, narrow searches with Token Focus, coordinate reviews with PR Kit, and optionally track output savings on macOS.",
-      "version": "0.7.8"
+      "version": "0.7.9"
     }
   ],
   "metadata": {

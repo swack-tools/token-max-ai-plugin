@@ -25,6 +25,51 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(p.returncode, code, p.stderr)
         return json.loads(p.stdout) if p.stdout else None
 
+    def test_report_runs_every_time(self):
+        source = self.dir/"value"
+        args = ("report", "turn", "--", sys.executable, "-c",
+                "from pathlib import Path; print(Path('value').read_text()); "
+                "open('runs','a').write('x')")
+        source.write_text("one")
+        first = self.invoke(*args)
+        self.assertEqual(first["status"], "first")
+        self.assertEqual(self.invoke(*args)["status"], "unchanged")
+        self.assertEqual((self.dir/"runs").read_text(), "xx")
+        source.write_text("two")
+        changed = self.invoke(*args)
+        self.assertIn("+two", changed["text"])
+        self.assertEqual(changed["previous"], first["evidence"])
+        source.unlink()
+        failed = self.invoke(*args, code=1)
+        self.assertIn("FileNotFoundError", Path(failed["evidence"]).read_text())
+        source.write_text("two")
+        self.assertEqual(self.invoke(*args)["status"], "first")
+        self.assertEqual(self.invoke(*args, "other")["status"], "first")
+        self.env["CODEX_THREAD_ID"] = "two"
+        self.assertEqual(self.invoke(*args)["status"], "first")
+
+    def test_report_preserves_unusual_output(self):
+        for data in (b"\xff", b"\0", b"x"*(focus_work.LIMIT+1)):
+            (self.dir/"raw").write_bytes(data)
+            r = self.invoke("report", "turn", "--", sys.executable, "-c",
+                            "import sys; sys.stdout.buffer.write(open('raw','rb').read())")
+            self.assertEqual(r["status"], "inspect")
+            self.assertEqual(Path(r["evidence"]).read_bytes(), data)
+        self.assertEqual(self.invoke("report","turn","--","./missing",code=125)["status"],"failed")
+
+    def test_lines(self):
+        sample = self.dir/"file"
+        sample.write_text("one\ntwo\nthree\n")
+        args = ("lines", sample, "1", "2", "reset1")
+        self.invoke(*args)
+        repeat = self.invoke(*args)
+        ack = "--ack=" + repeat["receipt"]
+        self.assertIn(ack, repeat["hint"])
+        self.assertEqual(self.invoke(*args, ack)["reused"], [[1, 2]])
+        self.assertNotIn("receipt", self.invoke(*args, "--reviewer", "peer"))
+        self.invoke(*args, "--reviewer", "peer", ack, code=2)
+        self.assertIn("fallback", self.invoke(*args[:-1], "reset2", ack))
+
     def test_delta(self):
         f = self.dir/"sample"
         f.write_bytes(b"line\r\nold\n")
