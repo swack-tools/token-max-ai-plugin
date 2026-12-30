@@ -512,7 +512,7 @@ def assisted(args, root):
                             reused=len(skipped), acknowledged_pages=int(bool(valid)))
             book["counts"] = dict(counters)
             if allowed:
-                token = secrets.token_urlsafe(16)
+                token = "r" + secrets.token_urlsafe(16)
                 tokens[token] = dict(key=key, spans=_merge(known + shown)[-MAX_SPANS:])
                 _trim(tokens, 64)
                 result["receipt"] = token
