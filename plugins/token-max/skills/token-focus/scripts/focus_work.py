@@ -32,6 +32,9 @@ def add_commands(sub):
         cmd.add_argument("key")
         if op in ("checkpoint", "resume"):
             focus_recovery.options(cmd)
+        if op == "resume":
+            cmd.add_argument("--brief", action="store_true",
+                             help="Keep all handoff fields and pending spans. Omit old spans and hashes.")
         if op == "checkpoint":
             cmd.add_argument("--file", type=Path, action="append", default=[],
                              help="Pin a nonsensitive text file as historical evidence")
