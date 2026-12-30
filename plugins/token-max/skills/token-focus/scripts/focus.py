@@ -152,6 +152,7 @@ def main():
     cell = sub.add_parser("observe", help="Print a bounded Codex observer cell")
     cell.add_argument("ids", nargs="*", type=int)
     cell.add_argument("--launch", type=int, default=0, metavar="COUNT")
+    cell.add_argument("--batch", action="store_true", help="Group silent independent successes")
     cell.add_argument("--watch", action="store_true", help="One PR watcher window")
     follow = sub.add_parser("continue-cell", help="Print same-cell wait arguments for a live observer")
     follow.add_argument("cell_id")
@@ -173,7 +174,7 @@ def main():
             print(json.dumps(focus_monitor.continuation(a.cell_id, a.budget_ms, a.limit_ms)))
             return
         if a.op == "observe":
-            print(focus_monitor.observer_cell(a.ids, a.launch, a.watch))
+            print(focus_monitor.observer_cell(a.ids, a.launch, a.watch, a.batch))
             return
         if a.op == "wait-plan":
             print(json.dumps(focus_monitor.wait_plan(a.rounds, a.lanes)))

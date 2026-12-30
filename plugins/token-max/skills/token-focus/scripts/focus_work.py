@@ -164,8 +164,13 @@ def report(folder, command, pointer, auto=False):
                     short["full"] = True
                 def size(obj):
                     return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode())
-                if size(short) < size(result):
-                    result = short
+                # Only a complete diff can stand in for the full report. Keep
+                # both evidence paths on truncation and all raw failure output.
+                choices = [result, short]
+                if status == "changed" and preview:
+                    choices.append(dict(report=1, code=0, status=status, truncated=False,
+                                        text=preview, full=False))
+                result = min(choices, key=size)
     if result["status"] in ("failed", "inspect"):
         pointer.unlink(missing_ok=True)
         result["action"] = "Inspect the raw evidence in full."

@@ -112,12 +112,14 @@ def wait_plan(rounds, lanes):
     return {"inner_ms": budget, "yield_time_ms": budget + 10000}
 
 
-def observer_cell(ids, launches=0, watcher=False):
+def observer_cell(ids, launches=0, watcher=False, batch=False):
     """Render a bounded Codex cell. Never accept shell text from a report."""
     if bool(ids) == bool(launches) or not 0 <= launches <= 16:
         raise ValueError("Provide existing session IDs or 1–16 independent launches")
     if len(set(ids)) != len(ids) or any(not 0 < i < 2**53 for i in ids):
         raise ValueError("Expected distinct positive safe session IDs")
+    if batch and (watcher or (len(ids) or launches) < 2):
+        raise ValueError("Batch only independent jobs, never a PR watcher")
     if watcher and (len(ids) or launches) != 1:
         raise ValueError("Observe one PR watcher at a time")
     waits = [300000] if watcher else [55000, 110000, 165000]
@@ -139,6 +141,7 @@ function measure(result) {
 }
 await Promise.all(jobs.map(async (job, lane) => {
   let id = launch ? null : job;
+  let silent = false;
   try {
     let result;
     if (launch) {
@@ -153,6 +156,7 @@ await Promise.all(jobs.map(async (job, lane) => {
       measure(result);
     }
     if (waits.length === 1 && result.exit_code === 124 && measured && seconds >= 295) windows++;
+    silent = result.exit_code === 0 && result.output === "" && result.session_id == null;
     text({lane, id, result});
   } catch (error) {
     measured = false;
@@ -162,6 +166,8 @@ await Promise.all(jobs.map(async (job, lane) => {
 }));
 text("tm-observed-v1 " + (measured ? Math.round(seconds * 1000) : -1) + " " + windows);""")
 
+    if batch:
+        cell = cell.replace("--pending > 0", "--pending > 0 && !silent")
     if not launches:
         cell = cell[:cell.index("    if (launch) {")] + cell[cell.index("    for (const yield_time_ms"):]
     return cell

@@ -29,6 +29,31 @@ class Assisted(unittest.TestCase):
         self.assertEqual(c.returncode, 0, c.stderr)
         return json.loads(c.stdout)
 
+    def test_receipt_union(self):
+        a = self.call(*self.read, "--end", "1")["receipt"]
+        b = self.call(*self.read, "--start", "3")["receipt"]
+        pair = a + "," + b
+        combined = self.call(*self.read, "--ack", pair)
+        self.assertEqual(combined["text"], "2 βeta\n")
+        self.assertEqual(combined["reused"], [[1, 1], [3, 3]])
+        self.assertEqual(self.call(*self.read, "--ack", combined["receipt"])["text"], "")
+        for bad in (pair + ",", a + ",expired", "," + b):
+            self.assertIn("alpha", self.call(*self.read, "--ack", bad)["text"])
+        self.call(*self.read, "--ack", ",".join([a]*17), fail=True)
+        self.assertIn("gamma", self.call(*self.read, "--reviewer", "independent", "--ack", pair)["text"])
+        self.file.write_text("changed\nβeta\ngamma\n")
+        self.assertIn("gamma", self.call(*self.read, "--ack", pair)["text"])
+
+    def test_receipt_union_cursor(self):
+        a = self.call(*self.read, "--end", "1")["receipt"]
+        b = self.call(*self.read, "--start", "3")["receipt"]
+        first = self.call(*self.read, "--ack", a+","+b, "--page-bytes", "2")
+        self.assertTrue(first["next"])
+        self.call(*self.read, "--ack", b, "--cursor", first["next"], fail=True)
+        last = self.call(*self.read, "--ack", a+","+b, "--cursor", first["next"])
+        self.assertEqual(last["text"], "2 βeta\n")
+        self.assertIsNone(last["next"])
+
     def test_overlap(self):
         a = self.call(*self.read, "--end", "2")
         b = self.call(*self.read, "--start", "2", "--ack", a["receipt"])

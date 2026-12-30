@@ -19,6 +19,29 @@ class Cells(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observer_cell(*args)
 
+    def test_batch(self):
+        for ids, count, watch in [([1],0,False),([],1,True)]:
+            with self.assertRaises(ValueError):
+                observer_cell(ids, count, watch, True)
+        for batch in (True, False):
+            cell = observer_cell([1,2,3,4,5,6], batch=batch)
+            script = """
+import assert from "node:assert/strict";
+let yields=0;
+const results=[],text=x=>results.push(x),yield_control=async()=>{yields++};
+const tools={write_stdin:async({session_id:id})=>{
+  if(id===2)return {exit_code:1,output:""};
+  if(id===3)return {exit_code:0,output:"important"};
+  if(id===4)throw Error("probe");
+  if(id===5)return {session_id:99,output:""};
+  return {exit_code:0,output:""};
+}};
+""" + cell + """
+assert.equal(results.length,7);
+assert.match(results[3].error,/probe/);
+assert.equal(yields,""" + str(4 if batch else 5) + ");"
+            subprocess.run(["node","--input-type=module","-e",script],check=True)
+
     def test_replay(self):
         subprocess.run(["node", "scripts/benchmark_waits.mjs"], check=True,
                        cwd=Path(__file__).resolve().parents[1])

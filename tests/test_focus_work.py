@@ -70,6 +70,20 @@ class WorkTests(unittest.TestCase):
         self.invoke(*args, "--reviewer", "peer", ack, code=2)
         self.assertIn("fallback", self.invoke(*args[:-1], "reset2", ack))
 
+    def test_complete_compact_diff(self):
+        path = self.dir/"data"
+        args = ("report", "--auto", "turn", "--", sys.executable, "-c",
+                "print(open('data').read())")
+        prefix = "".join(f"row {i}\n" for i in range(140))
+        path.write_text(prefix+"before")
+        self.assertTrue(self.invoke(*args)["full"])
+        path.write_text(prefix+"after")
+        result = self.invoke(*args)
+        self.assertFalse(result["full"])
+        self.assertFalse(result["truncated"])
+        self.assertEqual(result["text"], focus_work.changes(prefix+"before\n", prefix+"after\n")[1])
+        self.assertEqual(self.invoke(*args)["status"], "unchanged")
+
     def test_auto(self):
         p = self.dir/"data"
         args = ("report", "--auto", "turn", "--", sys.executable, "-c",
