@@ -30,9 +30,9 @@
 <a href="#privacy-and-scope">11 Privacy &amp; scope</a>
 <a href="#development-and-removal">Maintenance &amp; removal</a>
 <a href="#troubleshooting">Troubleshooting</a>
-<a href="#hosting">12 Pages &amp; releases</a></nav><div class="sidebar-note"><span class="status-dot" aria-hidden="true"></span>Token Max 0.7.10<br>No hooks · No notifications</div></aside>
+<a href="#hosting">12 Pages &amp; releases</a></nav><div class="sidebar-note"><span class="status-dot" aria-hidden="true"></span>Token Max 0.7.11<br>No hooks · No notifications</div></aside>
 <main id="main"><section class="intro" id="overview"><p class="eyebrow">Token Audit · Token Focus · PR Kit · Menu Bar App</p><h1>Evidence before<br><em>optimization</em></h1>
-<p>Version 0.7.10 flags costly resets and repeated images, saves private handoff manifests, and compares report sizes.</p><p class="lede">Use fewer tokens in Claude, Codex, and Antigravity.<br>Keep your tools private, silent, and easy to verify.</p>
+<p>Version 0.7.11 combines inspected source pages, shortens complete report diffs, and groups silent job completions.</p><p class="lede">Use fewer tokens in Claude, Codex, and Antigravity.<br>Keep your tools private, silent, and easy to verify.</p>
 <p>Token Max bundles <strong>eight skills</strong>, the local <code>prkit</code> command-line tool, and an optional silent macOS menu bar viewer. It checks instruction bloat, repeated reads, oversized logs, and cache drops without installing runtime hooks or sending notification banners.</p>
 <div class="quick-links"><a class="button-link" href="#install-and-run">Install Token Max</a><a class="button-link secondary" href="#menubar">See menu bar app</a><a class="button-link secondary" href="review.html">Read benchmarks ↗</a></div>
 <figure class="visual-card"><img src="assets/how-token-max-works.svg" alt="Overview of the four Token Max tools: Token Audit, Token Focus, PR Kit, and the optional macOS Menu Bar App"><figcaption>Start with the chat-only audit. Add local command-line tools or the silent macOS menu bar app only when you want them.</figcaption></figure>
@@ -129,6 +129,8 @@ tm-focus status</code></pre>
 <li><strong>Use one blocking wait:</strong> wait with <code>prkit watch</code> (or a single shell sleep loop) instead of <code>5–25s</code> polling turns that inflate context into repeated compactions.</li>
 <li><strong>Prepare around 100k input tokens.</strong> Save a checkpoint at a safe boundary. Attach file hashes and displayed ranges with <code>--revision REV --file FILE</code>. Recheck live state on resume.</li>
 <li><strong>Check the writer before switching clients.</strong> A paused session can still hold the writer lock. If another writer blocks a resume, leave the lock intact. Cancel queued pauses and confirm the original owner resumes with all tests, CI, and independent reviews in place.</li>
+<li><strong>Reduce repeated output.</strong> Combine inspected receipts with <code>tm-focus read FILE --context TURN-RESET --ack=A,B</code> only for the same file and context. Use fresh reads for review. For repeated trusted reports, <code>tm-focus report --auto</code> can show a complete diff. Inspect both snapshots on truncation.</li>
+<li><strong>Group silent successes.</strong> Use <code>tm-focus observe --batch 123 456</code> for independent jobs when follow-up can wait. Output and failures still surface. Keep PR watches separate.</li>
 <li><strong>Verify a threshold trial.</strong> Keep the global setting fixed. Confirm the session used the new threshold. Compare actual compactions and uncached input plus output per request on similar work with the same model and reasoning effort. A blocked resume yields no sample. A replay alone cannot establish savings.</li>
 <li><strong>Read each requested line.</strong> <code>tm-focus ranges</code> combines overlaps within a request. Reuse only fully inspected pages in the same context. Resume with <code>--brief</code> to find pending work. Track each reviewer separately. Compare each experiment with a fixed baseline and run all checks.</li>
 </ul>

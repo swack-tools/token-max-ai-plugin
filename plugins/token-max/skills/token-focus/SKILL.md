@@ -21,6 +21,9 @@ Use ~/.local/bin/tm-focus (or python3 scripts/focus.py relative to this skill fo
 
 Respect repository rules and sensitive data. Tools use UTF-8 files up to 1 MiB and literal ripgrep searches. Narrow oversized searches. Measurements are optional and local. Never rerun a command solely for credit.
 
+- For overlapping source reads, combine up to 16 receipts with `--ack=FIRST,SECOND` on `tm-lines` or `tm-focus read`. Only include complete pages you inspected for this file in the same turn and context. Keep the list fixed while paging. If any receipt fails, read again without acknowledgment. Never reuse across resets, edits, or independent reviews.
+- Use `tm-focus observe --batch 123 456` only for independent jobs whose silent successes can wait until the group finishes. Each result stays visible. Output, failures, errors, and pending jobs still surface. Use ordinary observation for time-sensitive follow-up and PR watches.
+- For stable repeated reports, `--auto` can return a complete unified diff with `full: false`. Keep the previous baseline in context. Inspect raw files for truncated changes or uncertainty. Use direct output for short reports.
 - Run trusted, nonsensitive text reports that need no input with `tm-focus report --auto TURN-RESET -- PROGRAM ARG...`. Use a unique key for each stream and reset. Every call runs the program. Successful UTF-8 reports up to 1 MiB show a preview, changes, or an unchanged status. Inspect both files for truncated changes. Inspect every failure in full. Use fresh output for independent review.
 - After compaction, use `tm-focus resume KEY --pending` with the original revision, base, and reviewer to group unchanged files without pending ranges. Check live state and delivery. Use `--brief` for the complete file list.
 
