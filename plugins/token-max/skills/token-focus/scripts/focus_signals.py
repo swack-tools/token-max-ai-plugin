@@ -506,10 +506,48 @@ def rollout_evidence(state, payload):
             if (role == "user" and "AGENTS.md instructions" in text
                     and "tm-focus ranges KEY" in text and "tm-focus compare BASELINE" in text):
                 state["recovery_policy"] = True
+            if role == "user" and "AGENTS.md instructions" in text and "tm-focus read-stats" in text:
+                state["assist_policy"] = True
     elif payload.get("type") in ("function_call_output", "custom_tool_call_output"):
         output = payload.get("output")
+        if isinstance(output, list):
+            output = "\n".join(item["text"] for item in output
+                               if isinstance(item, dict) and isinstance(item.get("text"), str))
         if isinstance(output, str):
+            read_evidence(state, output)
             match = re.search(r"(?m)^prkit (\d+\.\d+\.\d+) \(Token Max\) · Made by swack-tools$",
                               output)
             if match:
                 state["runtime"] = match[1]
+
+
+def read_evidence(state, output):
+    """Count complete structured read results only. Never persist text or receipts."""
+    import json
+    if '"assisted_read":1' not in output:
+        return
+    for line in output.splitlines():
+        if not line.startswith('{"assisted_read":1,') or len(line) > 32768:
+            continue
+        try:
+            page = json.loads(line)
+            lo, hi = page["start"], page["through"]
+            spans = page.get("reused", [])
+            if not (isinstance(page["text"], str) and isinstance(spans, list)
+                    and type(lo) is int and type(hi) is int and 1 <= lo <= hi <= 1048576):
+                continue
+            used = 0
+            last = lo-1
+            for a, b in spans:
+                if type(a) is not int or type(b) is not int or not last < a <= b <= hi:
+                    raise ValueError
+                used += b-a+1
+                last = b
+            repeat = page.get("overlap_lines", 0)
+            if type(repeat) is not int or not 0 <= repeat <= hi-lo+1-used:
+                continue
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+        for key, value in (("read_pages", 1), ("read_overlap", repeat),
+                           ("read_reused", used), ("read_fallback", int("fallback" in page))):
+            state[key] = state.get(key, 0) + value

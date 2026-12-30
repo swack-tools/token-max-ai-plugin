@@ -156,6 +156,11 @@ def run(args, root, installed):
                         focus_recovery.clear_context(book)
                 if args.revision or args.base:
                     note["sources"] = dict(same_scope=False, files=[], action="Untracked checkpoint. Revalidate.")
+            if client:
+                interrupted = focus_recovery.reset_reads(root)
+                if interrupted:
+                    note["interrupted_reads"] = interrupted
+                    note["read_action"] = "Recheck pending selections from your checkpoint. Use --full."
             print(json.dumps(note, ensure_ascii=False))
             return 0
         code = 0
@@ -200,3 +205,49 @@ def run(args, root, installed):
             except Exception:
                 pass  # Telemetry must never change the command result.
         return code
+
+
+def git_report(args, root, emit):
+    """Compare a fresh tracked working tree patch only to an acknowledged snapshot."""
+    import re
+    import focus_recovery
+    focus_recovery.require_session()
+    if not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", args.base):
+        raise ValueError("Supply the full base commit ID.")
+    if subprocess.check_output(["git", "cat-file", "-t", args.base]).strip() != b"commit":
+        raise ValueError("Expected a commit.")
+    command = ["git", "--no-pager", "diff", "--no-color", "--no-ext-diff",
+               "--no-textconv", "--binary", args.base, "--", *args.paths]
+    with tempfile.TemporaryFile() as output:
+        subprocess.run(command, stdout=output, check=True)
+        output.seek(0)
+        data = output.read(LIMIT+1)
+    if len(data) > LIMIT or b"GIT binary patch" in data or b"\0" in data:
+        raise ValueError("Choose a smaller text-only selection.")
+    current = data.decode()
+    key = digest(json.dumps([focus_recovery.label(args.context), args.base, args.paths,
+                             focus_recovery.label(args.reviewer)]).encode())
+    folder = root / "patches" / scope(key)
+    folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with focus_recovery.assist_book(root) as book:
+        patches = book.setdefault("patches", {})
+        prior = patches.get(args.ack, {})
+        previous = None
+        if args.reviewer == "work" and prior.get("key") == key:
+            saved = folder / prior["digest"]
+            if saved.is_file():
+                raw = saved.read_bytes()
+                if digest(raw) == prior["digest"]:
+                    previous = raw.decode()
+        evidence = snapshot(folder, data)
+        status, text, truncated = changes(previous, current)
+        result = dict(status=status, text=text, truncated=truncated, evidence=str(evidence))
+        if previous is not None:
+            result["previous"] = str(saved)
+        if args.reviewer == "work":
+            import secrets
+            token = secrets.token_hex(16)
+            patches[token] = dict(key=key, digest=evidence.name)
+            focus_recovery._trim(patches, 32)
+            result["receipt"] = token
+        emit(result)

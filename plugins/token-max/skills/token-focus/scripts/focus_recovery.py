@@ -391,3 +391,131 @@ def compare(args, root):
                         truncated=len(body) > len(preview))
         result["variants"].append(item)
     return result
+
+
+def assist_options(parser):
+    options(parser)
+    parser.add_argument("--context", help="Unique turn/reset label for acknowledged reads")
+    parser.add_argument("--cursor", help="Repeat the selection with this page cursor")
+    parser.add_argument("--page-bytes", type=int, default=PAGE, help="Escaped text budget")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ack", help="Receipt of an inspected page in this context")
+    mode.add_argument("--full", action="store_true", help="Show every requested row across pages")
+
+
+def assist_book(root):
+    from types import SimpleNamespace
+    return ledger(root / "assist", SimpleNamespace(key="read", reviewer="work",
+                                                  revision=None, base=None))
+
+
+def reset_reads(root):
+    with assist_book(root) as book:
+        pending = len(book.pop("pending", {}))
+        book.pop("patches", None)
+        book.pop("tokens", None)
+        book.pop("seen", None)
+        return pending
+
+
+def _window(args, lines):
+    lo = args.start
+    hi = args.end if args.end is not None else lo + 79
+    if args.match is not None:
+        hit = next((i for i in range(lo, len(lines)+1) if args.match in lines[i-1]), None)
+        if hit is None:
+            raise ValueError("No literal match at or after start.")
+        lo, hi = max(lo, hit-args.radius), hit+args.radius
+    hi = min(hi, len(lines))
+    if lo > hi:
+        raise ValueError("Empty range.")
+    return lo, hi
+
+
+def _trim(mapping, limit):
+    while len(mapping) > limit:
+        del mapping[next(iter(mapping))]
+
+
+@contextmanager
+def assisted(args, root):
+    from contextlib import nullcontext
+    from collections import Counter
+
+    if not 1 <= args.page_bytes <= PAGE:
+        raise ValueError("Choose a text budget of 1 to 5000 bytes.")
+    tracked = any(os.getenv(k, "").strip() for k in IDENTITIES)
+    text = _read(args.path)
+    lines = text.splitlines(keepends=True)
+    lo, hi = _window(args, lines)
+    # Bind the receipt to the complete file, even for a one-line selection.
+    key = digest(json.dumps([_path(args.path), digest(text.encode()), label(args.context),
+                             label(args.reviewer), label(args.base), label(args.revision)]).encode())
+    seed = [key, lo, hi, args.ack, args.full]
+    def cursor(n):
+        return str(n) + "-" + digest(json.dumps([seed, n]).encode())[:24]
+
+    if args.cursor:
+        n = int(args.cursor.split("-")[0])
+        if not lo <= n <= hi or args.cursor != cursor(n):
+            raise ValueError("Selection or file changed. Restart at the first page.")
+        lo = n
+    with assist_book(root) if tracked else nullcontext({}) as book:
+        tokens = book.setdefault("tokens", {})
+        seen = book.setdefault("seen", {})
+        pending = book.setdefault("pending", {})
+        counters = Counter(book.get("counts", {}))
+        prior = tokens.get(args.ack, {})
+        allowed = tracked and args.context and args.reviewer == "work" and not args.full
+        valid = allowed and args.ack and prior.get("key") == key
+        if args.ack and not valid and args.cursor:
+            raise ValueError("Expired acknowledgment. Restart the selection without --ack.")
+        known = prior["spans"] if valid else []
+        body, skipped, shown = [], [], []
+        size = 0
+        for n in range(lo, hi+1):
+            if any(a <= n <= b for a, b in known):
+                skipped.append([n, n])
+                continue
+            row = str(n) + " " + lines[n-1].rstrip("\r\n") + "\n"
+            cost = len(json.dumps(row, ensure_ascii=False).encode()) - 2
+            if size + cost > args.page_bytes:
+                if not shown and not skipped:
+                    raise ValueError("Increase --page-bytes or use compact-read for long lines.")
+                break
+            body.append(row)
+            shown.append([n, n])
+            size += cost
+        through = lo + len(shown) + len(skipped) - 1
+        result = dict(assisted_read=1, start=lo, through=through, lines=len(lines), text="".join(body),
+                      next=cursor(through+1) if through < hi else None)
+        if args.ack and not valid:
+            seed[3] = None
+            result["next"] = None if through == hi else cursor(through+1)
+            result["fallback"] = "No matching acknowledgment. Omit --ack on continuation."
+            counters["fallbacks"] += 1
+        if skipped:
+            result["reused"] = _merge(skipped)
+        overlap = sum(any(a <= n <= b for a, b in seen.get(key, [])) for n, _ in shown)
+        if overlap:
+            result["overlap_lines"] = overlap
+        if tracked:
+            seen[key] = _merge(seen.get(key, []) + shown)[-MAX_SPANS:]
+            _trim(seen, 64)
+            plan = digest(json.dumps(seed).encode())
+            if result["next"]:
+                pending[plan] = [through+1, hi]
+                _trim(pending, 64)
+            else:
+                pending.pop(plan, None)
+            counters.update(pages=1, displayed=len(shown), repeated=overlap,
+                            reused=len(skipped), acknowledged_pages=int(bool(valid)))
+            book["counts"] = dict(counters)
+            if allowed:
+                token = secrets.token_urlsafe(16)
+                tokens[token] = dict(key=key, spans=_merge(known + shown)[-MAX_SPANS:])
+                _trim(tokens, 64)
+                result["receipt"] = token
+            elif overlap and not args.context and not args.full and args.reviewer == "work":
+                result["hint"] = "For future overlaps use --context TURN-RESET from the first read."
+        yield text, result
