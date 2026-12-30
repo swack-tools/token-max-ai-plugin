@@ -27,12 +27,17 @@ def scope(key):
 
 def add_commands(sub):
     import focus_recovery
+    report = sub.add_parser("report", help="Run a trusted report and compare successful output")
+    report.add_argument("key")
+    report.add_argument("command", nargs="+")
     for op in ("delta", "checkpoint", "resume", "verify"):
         cmd = sub.add_parser(op)
         cmd.add_argument("key")
         if op in ("checkpoint", "resume"):
             focus_recovery.options(cmd)
         if op == "resume":
+            cmd.add_argument("--pending", action="store_true",
+                             help="Group unchanged sources with no pending spans")
             cmd.add_argument("--brief", action="store_true",
                              help="Keep all handoff fields and pending spans. Omit old spans and hashes.")
         if op == "checkpoint":
@@ -115,6 +120,49 @@ def verify(folder, commands, previous):
     return manifest, result, 128-code if code < 0 else code
 
 
+def report(folder, command, pointer):
+    """Always run the command. Only complete successful text becomes a baseline."""
+    previous = folder / pointer.read_text() if pointer.exists() else None
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+        path = Path(out.name)
+        try:
+            code = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=out,
+                                  stderr=subprocess.STDOUT, check=False).returncode
+        except OSError as exc:
+            out.write(f"Launch failed (errno {exc.errno})".encode())
+            code = 125
+    result = dict(report=1, code=code, evidence=str(path), truncated=True,
+                  status="failed" if code else "inspect", bytes=path.stat().st_size)
+    if not code and result["bytes"] <= LIMIT:
+        data = path.read_bytes()
+        try:
+            text = data.decode()
+        except UnicodeDecodeError:
+            text = None
+        if text is not None and b"\0" not in data:
+            old = None
+            if previous:
+                raw = previous.read_bytes()
+                if digest(raw) == previous.name:
+                    old = raw.decode()
+            status, preview, truncated = changes(old, text)
+            saved = snapshot(folder, data)
+            result.update(status=status, evidence=str(saved), truncated=truncated)
+            if status == "changed":
+                result["previous"] = str(previous)
+            if preview:
+                result["text"] = preview
+            tmp = pointer.with_suffix(".tmp")
+            tmp.write_text(saved.name)
+            os.replace(tmp, pointer)
+            path.unlink()
+    if result["status"] in ("failed", "inspect"):
+        pointer.unlink(missing_ok=True)
+        result["action"] = "Inspect the raw evidence in full."
+    print(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+    return 128-code if code < 0 else code
+
+
 def run(args, root, installed):
     import fcntl
     import focus_recovery
@@ -126,6 +174,10 @@ def run(args, root, installed):
         if client or args.reviewer != "work":
             key = json.dumps([client, args.reviewer]).encode()
             pointer = folder / ("checkpoint-" + digest(key))
+    if args.op == "report":
+        if not any(os.getenv(k, "").strip() for k in IDENTITIES):
+            raise ValueError("A session identity is required for reports.")
+        pointer = folder / ("report-" + digest(json.dumps(args.command).encode()))
     legacy = (args.op == "resume" and args.reviewer == "work" and not pointer.exists()
               and (folder / "checkpoint").is_file())
     if legacy:
@@ -135,6 +187,8 @@ def run(args, root, installed):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("Key busy. Reuse the current observer.") from None
+        if args.op == "report":
+            return report(folder, args.command, pointer)
         previous = folder / pointer.read_text() if pointer.exists() else None
         if args.op == "resume":
             if not previous:

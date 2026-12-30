@@ -347,11 +347,16 @@ def resume(args, root, data):
         available = (same and page and book.get("scope") == current
                      and page == book.get("continuation")
                      and all(f["state"] == "same_bytes" for f in results))
-    if args.brief:
+    grouped = {}
+    if getattr(args, "pending", False) and same:
+        keep = [item for item in results if item["state"] != "same_bytes" or item["pending"]]
+        grouped["unchanged_without_pending"] = len(results) - len(keep)
+        results = keep
+    if args.brief or getattr(args, "pending", False):
         for item in results:
             item.pop("previously_displayed")
             item.pop("sha256")
-    return dict(saved_scope=data["scope"], same_scope=same, files=results,
+    return dict(**grouped, saved_scope=data["scope"], same_scope=same, files=results,
                 continuation=(dict(cursor=page["cursor"], context=page["context"])
                               if available else None),
                 action="Historical only. Refresh live state, checks, ownership and review.")
@@ -516,6 +521,9 @@ def assisted(args, root):
                 tokens[token] = dict(key=key, spans=_merge(known + shown)[-MAX_SPANS:])
                 _trim(tokens, 64)
                 result["receipt"] = token
+                if overlap and not result["next"] and not args.ack:
+                    result["hint"] = ("After full inspection, next same-context overlap only: --ack="
+                                      + token)
             elif overlap and not args.context and not args.full and args.reviewer == "work":
                 result["hint"] = "For future overlaps use --context TURN-RESET from the first read."
         yield text, result

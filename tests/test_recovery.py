@@ -75,6 +75,17 @@ class Reads(unittest.TestCase):
                          [dict(path=str(self.source), pending=[], state="same_bytes")])
         self.page(*self.ctx, "--reuse", first["receipt"], code=2)
 
+    def test_pending_summary(self):
+        self.page(*self.ctx)
+        self.call("checkpoint", "task", *self.rev, "--file", self.source)
+        note = self.call("resume", "task", *self.rev, "--pending")
+        self.assertTrue(all(note[k] == "value" for k in focus_work.FIELDS))
+        self.assertEqual(note["sources"]["unchanged_without_pending"], 1)
+        self.assertEqual(note["sources"]["files"], [])
+        self.source.write_text("different")
+        changed = self.call("resume", "task", *self.rev, "--pending")
+        self.assertEqual(changed["sources"]["files"][0]["state"], "changed")
+
     def test_resume_continuation_rechecks_bytes(self):
         self.source.write_bytes(b"1234567890\n"*600)
         first = self.page(*self.ctx, "--range", self.source, "1", "600")

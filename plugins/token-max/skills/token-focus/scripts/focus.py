@@ -130,6 +130,13 @@ def main():
     import focus_recovery
     focus_recovery.commands(sub)
     focus_recovery.assist_options(sub.choices["read"])
+    lines = sub.add_parser("lines", help="Read FILE START END TURN-RESET")
+    lines.add_argument("path", type=Path)
+    lines.add_argument("start", type=int)
+    lines.add_argument("end", type=int)
+    lines.add_argument("label")
+    lines.set_defaults(match=None, radius=12)
+    focus_recovery.assist_options(lines)
     sub.add_parser("read-stats", help="Local counts for this session and directory")
     patch = sub.add_parser("git-diff", help="Refresh a nonsensitive tracked patch against a commit")
     patch.add_argument("--base", required=True)
@@ -151,6 +158,14 @@ def main():
     follow.add_argument("--budget-ms", type=int, default=340000)
     follow.add_argument("--limit-ms", type=int, help="Remaining authorization or host cap")
     a = parser.parse_args()
+    if a.op == "lines":
+        if a.context is not None or not a.label.strip() or a.start < 1 or a.end < a.start:
+            parser.error("Choose a positive range and one unique context label.")
+        if a.reviewer != "work":
+            if a.ack is not None:
+                parser.error("Review requires fresh reads.")
+            a.full = True
+        a.op, a.context = "read", a.label
     installed = Path(__file__).resolve().parent == ROOT.resolve()
     work_root = ROOT if installed else ROOT.with_name("token-max-focus")
     try:
@@ -165,7 +180,7 @@ def main():
             return
         if a.op == "monitor":
             raise SystemExit(focus_monitor.run(a))
-        if a.op in ("delta", "resume", "checkpoint", "verify"):
+        if a.op in ("report", "delta", "resume", "checkpoint", "verify"):
             raise SystemExit(focus_work.run(a, work_root, installed))
         if a.op == "status":
             if not installed:
