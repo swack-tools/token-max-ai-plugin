@@ -28,6 +28,7 @@ def scope(key):
 def add_commands(sub):
     import focus_recovery
     report = sub.add_parser("report", help="Run a trusted report and compare successful output")
+    report.add_argument("--auto", action="store_true", help="Choose the shorter complete representation")
     report.add_argument("key")
     report.add_argument("command", nargs="+")
     for op in ("delta", "checkpoint", "resume", "verify"):
@@ -120,7 +121,7 @@ def verify(folder, commands, previous):
     return manifest, result, 128-code if code < 0 else code
 
 
-def report(folder, command, pointer):
+def report(folder, command, pointer, auto=False):
     """Always run the command. Only complete successful text becomes a baseline."""
     previous = folder / pointer.read_text() if pointer.exists() else None
     with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
@@ -156,6 +157,15 @@ def report(folder, command, pointer):
             tmp.write_text(saved.name)
             os.replace(tmp, pointer)
             path.unlink()
+            if auto and not truncated:
+                short = dict(report=1, code=0, status=status, truncated=False)
+                if status != "unchanged":
+                    short["text"] = text
+                    short["full"] = True
+                def size(obj):
+                    return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode())
+                if size(short) < size(result):
+                    result = short
     if result["status"] in ("failed", "inspect"):
         pointer.unlink(missing_ok=True)
         result["action"] = "Inspect the raw evidence in full."
@@ -188,7 +198,7 @@ def run(args, root, installed):
         except BlockingIOError:
             raise ValueError("Key busy. Reuse the current observer.") from None
         if args.op == "report":
-            return report(folder, args.command, pointer)
+            return report(folder, args.command, pointer, args.auto)
         previous = folder / pointer.read_text() if pointer.exists() else None
         if args.op == "resume":
             if not previous:
@@ -232,6 +242,11 @@ def run(args, root, installed):
                 note["sources"] = focus_recovery.capture(args, root)
             path = snapshot(folder, json.dumps(note, ensure_ascii=False, indent=2).encode())
             result = dict(saved=True)
+            manifest = dict(checkpoint=path.name, directory=str(Path.cwd()),
+                            revision=args.revision, base=args.base, reviewer=args.reviewer,
+                            ownership="unchanged", transfer="Confirm owner and revalidate live state before continuing.",
+                            handoff={k: note[k] for k in FIELDS})
+            result["manifest"] = str(snapshot(folder, json.dumps(manifest, ensure_ascii=False).encode()))
         else:
             if not args.path.is_file():
                 raise ValueError("Choose a regular UTF-8 file.")

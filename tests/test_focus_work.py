@@ -70,6 +70,23 @@ class WorkTests(unittest.TestCase):
         self.invoke(*args, "--reviewer", "peer", ack, code=2)
         self.assertIn("fallback", self.invoke(*args[:-1], "reset2", ack))
 
+    def test_auto(self):
+        p = self.dir/"data"
+        args = ("report", "--auto", "turn", "--", sys.executable, "-c",
+                "print(open('data').read())")
+        p.write_text("one")
+        self.assertTrue(self.invoke(*args)["full"])
+        self.assertEqual(self.invoke(*args)["status"], "unchanged")
+        p.write_text("two")
+        self.assertEqual(self.invoke(*args)["text"], "two\n")
+        p.write_text("x"*3000)
+        truncated = self.invoke(*args)
+        self.assertTrue(truncated["truncated"])
+        self.assertEqual(Path(truncated["previous"]).read_text(), "two\n")
+        self.assertEqual(Path(truncated["evidence"]).read_text(), "x"*3000+"\n")
+        p.unlink()
+        self.assertTrue(Path(self.invoke(*args, code=1)["evidence"]).is_file())
+
     def test_delta(self):
         f = self.dir/"sample"
         f.write_bytes(b"line\r\nold\n")
@@ -99,7 +116,13 @@ class WorkTests(unittest.TestCase):
 
     def test_checkpoint(self):
         note = {k:"value" for k in focus_work.FIELDS}
-        self.invoke("checkpoint", "a", data=json.dumps(note))
+        saved = self.invoke("checkpoint", "a", data=json.dumps(note))
+        manifest = Path(saved["manifest"])
+        self.assertFalse(manifest.stat().st_mode & 0o077)
+        obj = json.loads(manifest.read_text())
+        self.assertEqual(obj["handoff"], note)
+        self.assertEqual(obj["ownership"], "unchanged")
+        self.assertEqual(obj["checkpoint"], Path(saved["evidence"]).name)
         self.invoke("checkpoint", "a", data="{}", code=2)
         self.assertEqual(self.invoke("resume", "a"), note)
         self.env["CODEX_THREAD_ID"] = "two"
