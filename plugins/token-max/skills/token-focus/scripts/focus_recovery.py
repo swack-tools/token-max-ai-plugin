@@ -404,7 +404,7 @@ def assist_options(parser):
     parser.add_argument("--cursor", help="Repeat the selection with this page cursor")
     parser.add_argument("--page-bytes", type=int, default=PAGE, help="Escaped text budget")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--ack", help="Receipt of an inspected page in this context")
+    mode.add_argument("--ack", help="Comma-separated receipts of inspected pages in this context")
     mode.add_argument("--full", action="store_true", help="Show every requested row across pages")
 
 
@@ -470,12 +470,16 @@ def assisted(args, root):
         seen = book.setdefault("seen", {})
         pending = book.setdefault("pending", {})
         counters = Counter(book.get("counts", {}))
-        prior = tokens.get(args.ack, {})
+        # Treat the list as one acknowledgment. Never skip a subset on a stale receipt.
+        receipts = args.ack.split(",") if args.ack else []
+        if len(receipts) > 16:
+            raise ValueError("Combine at most 16 inspected receipts.")
+        prior = [tokens.get(token, {}) for token in receipts]
         allowed = tracked and args.context and args.reviewer == "work" and not args.full
-        valid = allowed and args.ack and prior.get("key") == key
+        valid = allowed and bool(prior) and all(item.get("key") == key for item in prior)
         if args.ack and not valid and args.cursor:
             raise ValueError("Expired acknowledgment. Restart the selection without --ack.")
-        known = prior["spans"] if valid else []
+        known = _merge([span for item in prior for span in item["spans"]]) if valid else []
         body, skipped, shown = [], [], []
         size = 0
         for n in range(lo, hi+1):
