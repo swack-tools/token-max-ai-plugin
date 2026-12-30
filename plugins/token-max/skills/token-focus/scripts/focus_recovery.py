@@ -1,8 +1,9 @@
-"""Local read planning. Never suppress a requested excerpt or run a baseline."""
+"""Local read planning. Reuse only explicitly acknowledged, unchanged excerpts."""
 import difflib
 import fcntl
 import json
 import os
+import secrets
 from pathlib import Path
 import tempfile
 from contextlib import contextmanager
@@ -24,11 +25,12 @@ def options(parser):
 def commands(sub):
     p = sub.add_parser("ranges", help="Read a union of literal line ranges and record displayed spans")
     p.add_argument("key")
-    p.add_argument("--range", nargs=3, action="append", required=True,
+    p.add_argument("--range", nargs=3, action="append",
                    metavar=("FILE", "START", "END"))
     p.add_argument("--cursor", help="Continue a previous page of this exact selection")
     options(p)
-    p.add_argument("--context", help="Unique turn and context label for measuring overlap only")
+    p.add_argument("--context", help="Unique turn and context label for scoped overlap")
+    p.add_argument("--reuse", help="Receipt from a fully inspected page in the same context")
     p = sub.add_parser("compare", help="Compare each file to the same explicit baseline")
     p.add_argument("baseline", type=Path)
     p.add_argument("variants", type=Path, nargs="+")
@@ -148,6 +150,7 @@ def _selection(args):
 
 def clear_context(book):
     book.pop("context", None)
+    book.pop("receipts", None)
     for item in book.get("files", {}).values():
         item.pop("in_context", None)
         item.pop("last_overlap", None)
@@ -161,14 +164,9 @@ def ranges(args, root):
     if not identity["revision"]:
         raise ValueError("Name the revision. Use read for untracked access.")
     context = label(args.context)
-    plan, lines = _selection(args)
-    seed = json.dumps([scope(args.key), identity, context, plan]).encode()
-    start = 0
-    if args.cursor is not None:
-        start = int(args.cursor.partition("-")[0])
-        if start < 1 or args.cursor != _cursor(seed, start):
-            raise ValueError("Selection, file or scope changed. Restart without the cursor.")
-    result = dict(files=[], next=None, shadow_only=True)
+    if args.reuse and not context:
+        raise ValueError("Reuse needs a unique turn and context.")
+    result = dict(files=[], next=None, shadow_only=not args.reuse)
     with ledger(root, args) as book:
         if book.get("scope") != identity:
             book.clear()
@@ -176,6 +174,34 @@ def ranges(args, root):
         elif book.get("context") != context:
             clear_context(book)
             book["context"] = context
+        if not args.range:
+            saved = book.get("continuation", {})
+            if not args.cursor or saved.get("cursor") != args.cursor:
+                raise ValueError("Supply --range or the most recent next cursor for this scope.")
+            args.range = saved["ranges"]
+        plan, lines = _selection(args)
+        seed_parts = [scope(args.key), identity, context, plan]
+        receipts = book.setdefault("receipts", {})
+        acknowledged = {}
+        if args.reuse:
+            if args.reuse not in receipts:
+                raise ValueError("Unknown or expired receipt. Read again without --reuse.")
+            seed_parts.append(args.reuse)
+            for name, item in receipts[args.reuse].items():
+                if name not in plan:
+                    continue
+                if plan[name]["sha256"] != item["sha256"]:
+                    raise ValueError("File changed. Restart without --reuse or --cursor.")
+                acknowledged[name] = item["spans"]
+            if not acknowledged:
+                raise ValueError("No matching files. Restart without --reuse.")
+            result["reused"] = []
+        seed = json.dumps(seed_parts).encode()
+        start = 0
+        if args.cursor is not None:
+            start = int(args.cursor.partition("-")[0])
+            if start < 1 or args.cursor != _cursor(seed, start):
+                raise ValueError("Selection, file or scope changed. Restart without the cursor.")
         recorded = book["files"]
         offset = size = 0
         for name, entry in plan.items():
@@ -186,7 +212,12 @@ def ranges(args, root):
             displayed = prior.get("displayed", [])
             visible = prior.get("in_context", [])
             rows, shown, overlap = [], [], []
-            for lo, hi in entry["spans"]:
+            spans = _pending(entry["spans"], acknowledged.get(name, []))
+            if args.reuse:
+                reused = _pending(entry["spans"], spans)
+                if reused:
+                    result["reused"].append(dict(path=name, spans=reused))
+            for lo, hi in spans:
                 if offset + hi - lo + 1 <= start:
                     offset += hi - lo + 1
                     continue
@@ -218,7 +249,7 @@ def ranges(args, root):
                                             overlap=_merge(overlap), displayed=_merge(shown)))
             if result["next"]:
                 break
-        if not size:
+        if not size and (start or not args.reuse):
             raise ValueError("Cursor outside selection.")
         pages = {item["path"]: item["displayed"] for item in result["files"]}
         for name, entry in plan.items():
@@ -239,6 +270,26 @@ def ranges(args, root):
             if evict is None:
                 raise ValueError("Too many pending files. Finish earlier pages or use a new key.")
             del recorded[evict]
+        # Save only paths and spans. Re-read and hash every file on continuation.
+        if result["next"]:
+            book["continuation"] = dict(cursor=result["next"], ranges=args.range,
+                                        reusable=bool(args.reuse), context=context,
+                                        hashes={k: v["sha256"] for k, v in plan.items()})
+        else:
+            book.pop("continuation", None)
+        if context:
+            # Only the receipt at the end of a delivered page can acknowledge it.
+            # Never extend a receipt with unrelated or unacknowledged ledger rows.
+            evidence = {}
+            for name, entry in plan.items():
+                spans = _merge(acknowledged.get(name, []) + pages.get(name, []))
+                if spans:
+                    evidence[name] = dict(sha256=entry["sha256"], spans=spans[-MAX_SPANS:])
+            token = secrets.token_hex(16)
+            receipts[token] = evidence
+            if len(receipts) > 16:
+                del receipts[next(key for key in receipts if key != args.reuse)]
+            result["receipt"] = token
         yield result
 
 
@@ -263,6 +314,10 @@ def capture(args, root):
                 old = {}
             saved.append(dict(path=file, sha256=sha, displayed=old.get("displayed", []),
                               pending=old.get("pending", [])))
+        page = book.get("continuation")
+        if (tracked and page and not page["reusable"]
+                and page["hashes"].items() <= {f["path"]: f["sha256"] for f in saved}.items()):
+            return dict(scope=identity, files=saved, continuation=page)
     return dict(scope=identity, files=saved)
 
 
@@ -283,7 +338,17 @@ def resume(args, root, data):
             results.append(dict(path=item["path"], sha256=item["sha256"], state=state,
                                 previously_displayed=item["displayed"] if valid else [],
                                 pending=item.get("pending", []) if valid else []))
+        page = data.get("continuation")
+        available = (same and page and book.get("scope") == current
+                     and page == book.get("continuation")
+                     and all(f["state"] == "same_bytes" for f in results))
+    if args.brief:
+        for item in results:
+            item.pop("previously_displayed")
+            item.pop("sha256")
     return dict(saved_scope=data["scope"], same_scope=same, files=results,
+                continuation=(dict(cursor=page["cursor"], context=page["context"])
+                              if available else None),
                 action="Historical only. Refresh live state, checks, ownership and review.")
 
 

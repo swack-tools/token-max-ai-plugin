@@ -43,6 +43,64 @@ class Reads(unittest.TestCase):
     def page(self, *args, key="task", code=0):
         return self.call("ranges", key, "--range", self.source, "1", "3", *args, code=code)
 
+    def test_reuse_only_acknowledged_lines(self):
+        first = self.page(*self.ctx)
+        self.call("ranges", "task", *self.ctx, "--range", self.source, "4", "4")
+        args = [*self.ctx, "--range", self.source, "2", "6"]
+        partial = self.page(*args, "--reuse", first["receipt"])
+        self.assertFalse(partial["shadow_only"])
+        self.assertEqual(partial["reused"][0]["spans"], [[1, 3]])
+        self.assertEqual(partial["files"][0]["displayed"], [[4, 6]])
+        again = self.page(*args, "--reuse", partial["receipt"])
+        self.assertEqual(again["files"], [])
+        self.assertEqual(again["reused"][0]["spans"], [[1, 6]])
+        self.assertEqual(len(self.page(*args)["files"][0]["rows"]), 6)
+
+    def test_reuse_fails_closed(self):
+        receipt = self.page(*self.ctx)["receipt"]
+        for args in (self.rev, [*self.ctx, "--context", "new"], [*self.ctx, "--base", "new"],
+                     [*self.ctx, "--reviewer", "other"], [*self.ctx, "--revision", "other"]):
+            self.page(*args, "--reuse", receipt, code=2)
+        self.page(*self.ctx, "--reuse", receipt, key="other", code=2)
+        self.source.write_text("changed\n2\n3\n")
+        self.page(*self.ctx, "--reuse", receipt, code=2)
+        self.assertEqual(self.page(*self.ctx)["files"][0]["rows"][0][1], "changed\n")
+
+    def test_resume_revokes_receipts_and_retains_pending(self):
+        first = self.page(*self.ctx)
+        self.call("checkpoint", "task", *self.rev, "--file", self.source)
+        note = self.call("resume", "task", *self.rev, "--brief")
+        self.assertTrue(all(note[k] == "value" for k in focus_work.FIELDS))
+        self.assertEqual(note["sources"]["files"],
+                         [dict(path=str(self.source), pending=[], state="same_bytes")])
+        self.page(*self.ctx, "--reuse", first["receipt"], code=2)
+
+    def test_resume_continuation_rechecks_bytes(self):
+        self.source.write_bytes(b"1234567890\n"*600)
+        first = self.page(*self.ctx, "--range", self.source, "1", "600")
+        self.call("checkpoint", "task", *self.rev, "--file", self.source)
+        source = self.call("resume", "task", *self.rev, "--brief")["sources"]
+        self.assertEqual(source["continuation"]["cursor"], first["next"])
+        nxt = ["ranges", "task", *self.ctx, "--cursor", first["next"]]
+        second = self.call(*nxt)
+        self.assertEqual(second["files"][0]["rows"][0][0], len(first["files"][0]["rows"])+1)
+        self.assertIsNone(self.call("resume", "task", *self.rev)["sources"]["continuation"])
+        self.source.write_bytes(b"abcdefghij\n"*600)
+        self.call(*nxt[:-1], second["next"], code=2)
+
+    def test_reuse_paging_never_skips_unseen_text(self):
+        self.source.write_bytes(b"1234567890\n"*600)
+        first = self.page(*self.ctx, "--range", self.source, "300", "310")
+        options = ["ranges", "task", *self.ctx, "--reuse", first["receipt"]]
+        page = self.call(*options, "--range", self.source, "1", "600")
+        numbers = []
+        while True:
+            numbers.extend(n for n, _ in page["files"][0]["rows"])
+            if not page["next"]:
+                break
+            page = self.call(*options, "--cursor", page["next"])
+        self.assertEqual(numbers, list(range(4, 300)) + list(range(311, 601)))
+
     def test_union_and_shadow(self):
         f = self.root/"other"
         f.write_text("important failure")
