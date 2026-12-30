@@ -115,3 +115,14 @@ class Assisted(unittest.TestCase):
         self.assertIn("target", self.call(*self.read, "--match", "target",
                                          "--cursor", page["next"])["text"])
         self.call(*self.read, "--page-bytes", "20", fail=True)
+
+    def test_option_like_random_payload(self):
+        # Force the rare first character instead of relying on chance.
+        source = ("import runpy,secrets,sys; secrets.token_urlsafe=lambda n:'-leading'; "
+                  "sys.path.insert(0,sys.argv[1]); sys.argv=sys.argv[2:]; "
+                  "runpy.run_path(sys.argv[0],run_name='__main__')")
+        raw = subprocess.check_output([sys.executable, "-c", source, str(CLI.parent),
+                                       str(CLI), *self.read], env=self.env, cwd=self.root)
+        token = json.loads(raw)["receipt"]
+        self.assertEqual(token, "r-leading")
+        self.assertEqual(self.call(*self.read, "--ack", token)["reused"], [[1, 3]])
