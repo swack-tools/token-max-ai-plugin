@@ -129,6 +129,14 @@ def main():
     focus_work.add_commands(sub)
     import focus_recovery
     focus_recovery.commands(sub)
+    focus_recovery.assist_options(sub.choices["read"])
+    sub.add_parser("read-stats", help="Local counts for this session and directory")
+    patch = sub.add_parser("git-diff", help="Refresh a nonsensitive tracked patch against a commit")
+    patch.add_argument("--base", required=True)
+    patch.add_argument("--context", required=True)
+    patch.add_argument("--reviewer", default="work")
+    patch.add_argument("--ack")
+    patch.add_argument("paths", nargs="*")
     import focus_monitor
     focus_monitor.add_command(sub)
     plan = sub.add_parser("wait-plan", help="Budget sequential waits in concurrent lanes")
@@ -171,6 +179,16 @@ def main():
                 if 0 <= time.time() - report.stat().st_mtime < 300:
                     print(report.read_text()[:1200])
             return
+        if a.op == "git-diff":
+            try:
+                focus_work.git_report(a, work_root, emit_page)
+            except subprocess.CalledProcessError as exc:
+                parser.error(f"Git failed with exit {exc.returncode}.")
+            return
+        if a.op == "read-stats":
+            with focus_recovery.assist_book(work_root) as book:
+                emit_page(dict(counts=book.get("counts", {}), pending=len(book.get("pending", {}))))
+            return
         if a.op == "ranges":
             with focus_recovery.ranges(a, work_root) as page:
                 emit_page(page)
@@ -187,11 +205,16 @@ def main():
         else:
             if a.start < 1 or a.radius < 0 or a.match == "":
                 parser.error("Invalid range or match.")
-            full, result = excerpt(a.path, a.start, a.end, a.match, a.radius)
+            if a.op == "read":
+                with focus_recovery.assisted(a, work_root) as (full, result):
+                    emit_page(result)
+            else:
+                full, result = excerpt(a.path, a.start, a.end, a.match, a.radius)
     except (ValueError, OSError, ImportError, sqlite3.Error) as e:
         parser.error(str(e))
     payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-    print(payload, flush=True)
+    if a.op != "read":
+        print(payload, flush=True)
     if installed and a.op in ("read", "search"):
         advisory()
     if full and installed:

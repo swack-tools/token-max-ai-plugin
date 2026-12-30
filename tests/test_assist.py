@@ -1,0 +1,117 @@
+"""Exercise real command-line transactions in an isolated client."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CLI = Path(__file__).resolve().parents[1] / "skills/token-focus/scripts/focus.py"
+
+
+class Assisted(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.env = dict(HOME=tmp.name, PATH=os.environ["PATH"], CODEX_THREAD_ID="one")
+        self.file = self.root / "sample"
+        self.file.write_text("alpha\nβeta\ngamma\n")
+        self.read = ["read", "sample", "--context", "turn"]
+
+    def call(self, *args, fail=False, stdin=None):
+        c = subprocess.run([sys.executable, CLI, *args], env=self.env, cwd=self.root,
+                           text=True, capture_output=True, input=stdin)
+        if fail:
+            self.assertNotEqual(c.returncode, 0)
+            return
+        self.assertEqual(c.returncode, 0, c.stderr)
+        return json.loads(c.stdout)
+
+    def test_overlap(self):
+        a = self.call(*self.read, "--end", "2")
+        b = self.call(*self.read, "--start", "2", "--ack", a["receipt"])
+        self.assertEqual(b["reused"], [[2, 2]])
+        self.assertEqual(b["text"], "3 gamma\n")
+        self.assertEqual(self.call(*self.read, "--ack", b["receipt"])["text"], "")
+        self.assertEqual(self.call("read-stats")["counts"]["reused"], 4)
+        self.assertIn("alpha", self.call(*self.read, "--full")["text"])
+
+    def test_isolation(self):
+        token = self.call(*self.read)["receipt"]
+        for extra in [["--context", "other"], ["--reviewer", "alice"], ["--base", "other"],
+                      ["--revision", "new"]]:
+            self.assertIn("alpha", self.call(*self.read, "--ack", token, *extra)["text"])
+        self.env["CODEX_THREAD_ID"] = "two"
+        self.assertIn("alpha", self.call(*self.read, "--ack", token)["text"])
+        self.env.clear()
+        self.env.update(PATH=os.environ["PATH"], HOME=str(self.root))
+        self.assertNotIn("receipt", self.call(*self.read))
+
+    def test_cursor(self):
+        page = self.call(*self.read, "--page-bytes", "10")
+        self.assertEqual(page["through"], 1)
+        self.assertIn("βeta", self.call(*self.read, "--cursor", page["next"])["text"])
+        self.file.write_text("one\ntwo\nthree\n")
+        self.call(*self.read, "--cursor", page["next"], fail=True)
+        fallback = self.call(*self.read, "--ack", page["receipt"], "--page-bytes", "8")
+        self.assertIn("fallback", fallback)
+        self.assertIn("two", self.call(*self.read, "--cursor", fallback["next"])["text"])
+
+    def test_reset(self):
+        a = self.call(*self.read, "--page-bytes", "10")
+        note = dict.fromkeys("goal helpers decisions completed evidence risks next gates".split(), "ok")
+        self.call("checkpoint", "task", stdin=json.dumps(note))
+        resumed = self.call("resume", "task", "--brief")
+        self.assertEqual(resumed["interrupted_reads"], 1)
+        self.assertIn("alpha", self.call(*self.read, "--ack", a["receipt"])["text"])
+
+    def test_git(self):
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root, env=self.env, text=True)
+        git("init", "-q")
+        git("add", "sample")
+        git("-c", "user.name=Fixture", "-c", "user.email=test@example.org", "commit", "-qm", "test")
+        cmd = ["git-diff", "--base", git("rev-parse", "HEAD").strip(), "--context", "a"]
+        self.file.write_text("new\n")
+        a = self.call(*cmd)
+        self.assertIn("+new", a["text"])
+        self.assertEqual(self.call(*cmd, "--ack", a["receipt"])["status"], "unchanged")
+        self.file.write_text("later\n")
+        b = self.call(*cmd, "--ack", a["receipt"])
+        self.assertIn("++later", b["text"])
+        self.assertEqual(self.call(*cmd, "--reviewer", "b", "--ack", a["receipt"])["status"], "first")
+        self.call(*cmd, "--base", "HEAD", fail=True)
+
+    def test_signal(self):
+        sys.path.insert(0, str(CLI.parent))
+        self.addCleanup(sys.path.pop, 0)
+        from focus_signals import rollout_evidence
+        a = self.call(*self.read)
+        b = self.call(*self.read, "--ack", a["receipt"])
+        payload = json.dumps(b, separators=(",", ":"))
+        state = {}
+        for text in [payload[:-1], payload]:
+            rollout_evidence(state, dict(type="custom_tool_call_output", output=[dict(text=text)]))
+        self.assertEqual(state["read_pages"], 1)
+        self.assertEqual(state["read_reused"], 3)
+        self.assertNotIn("alpha", str(state))
+
+    def test_no_silent_reuse_or_unseen_rows(self):
+        first = self.call(*self.read, "--page-bytes", "10")
+        again = self.call(*self.read)
+        self.assertTrue(again["text"].startswith("1 alpha"))
+        partial = self.call(*self.read, "--ack", first["receipt"])
+        self.assertEqual(partial["reused"], [[1, 1]])
+        self.assertEqual(partial["text"], "2 βeta\n3 gamma\n")
+        self.call(*self.read, "--cursor", first["next"], "--end", "2", fail=True)
+        self.call(*self.read, "--full", "--ack", first["receipt"], fail=True)
+
+    def test_escaped_budget(self):
+        self.file.write_text('β' * 1200 + '\n' + '"' * 1400 + '\ntarget\n')
+        page = self.call(*self.read, "--match", "target")
+        self.assertEqual(page["through"], 1)
+        self.assertIn("target", self.call(*self.read, "--match", "target",
+                                         "--cursor", page["next"])["text"])
+        self.call(*self.read, "--page-bytes", "20", fail=True)
