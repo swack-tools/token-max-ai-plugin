@@ -101,6 +101,18 @@ class Reads(unittest.TestCase):
             page = self.call(*options, "--cursor", page["next"])
         self.assertEqual(numbers, list(range(4, 300)) + list(range(311, 601)))
 
+    def test_retry_same_cursor_with_smaller_utf8_pages(self):
+        self.source.write_text("雪"*5+"\n" + "λ"*10+"\n" + "☀"*6+"\n")
+        first = self.page(*self.rev, "--page-bytes", "30")
+        self.assertEqual(len(first["files"][0]["rows"]), 1)
+        args = [*self.rev, "--cursor", first["next"]]
+        full = self.page(*args)["files"][0]["rows"]
+        retry = self.page(*args, "--page-bytes", "30")
+        rest = self.call("ranges", "task", *self.rev, "--cursor", retry["next"])
+        self.assertEqual(retry["files"][0]["rows"] + rest["files"][0]["rows"], full)
+        for limit in ("0", "2", "5001"):
+            self.page(*self.rev, "--page-bytes", limit, code=2)
+
     def test_union_and_shadow(self):
         f = self.root/"other"
         f.write_text("important failure")
