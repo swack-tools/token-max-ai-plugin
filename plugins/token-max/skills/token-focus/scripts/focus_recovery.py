@@ -466,7 +466,11 @@ def assisted(args, root):
         if not 1 <= start <= end or start > len(lines):
             raise ValueError("Invalid additional range.")
         spans.append([start, min(end, len(lines))])
-    selection = _merge(spans)
+    # Clip the preflight union only after validating every start against EOF.
+    if hasattr(args, "planned_ranges"):
+        selection = [[a, min(b, len(lines))] for a, b in args.planned_ranges]
+    else:
+        selection = _merge(spans)
     lo, hi = selection[0][0], selection[-1][1]
     # Bind the receipt to the complete file, even for a one-line selection.
     key = digest(json.dumps([_path(args.path), digest(text.encode()), label(args.context),
@@ -474,6 +478,9 @@ def assisted(args, root):
     seed = [key, lo, hi, args.ack, args.full]
     if args.also:
         seed.append(spans)
+    compact = getattr(args, "compact", False) and args.reviewer == "work" and not args.full
+    if compact:
+        seed.append("compact")
     def cursor(n):
         return str(n) + "-" + digest(json.dumps([seed, n]).encode())[:24]
 
@@ -535,6 +542,12 @@ def assisted(args, root):
                              if b >= lo and a <= through) - len(shown) - len(skipped)
             result["deduplicated"] = duplicates
             counters["deduplicated"] += duplicates
+        # Keep numbered evidence for gaps, reviews, and short pages. Preserve endings.
+        if compact and shown and len(shown) == through - lo + 1:
+            raw = "".join(lines[lo-1:through])
+            if len(json.dumps(raw, ensure_ascii=False).encode()) - 2 + 16 < size:
+                result.update(compact=True, text=raw)
+                counters["compact_pages"] += 1
         if args.ack and not valid:
             seed[3] = None
             result["next"] = cursor(following) if following else None
