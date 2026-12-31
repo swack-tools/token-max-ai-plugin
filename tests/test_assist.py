@@ -29,6 +29,43 @@ class Assisted(unittest.TestCase):
         self.assertEqual(c.returncode, 0, c.stderr)
         return json.loads(c.stdout)
 
+    def test_inspected_serial_reads(self):
+        self.call(*self.read, "--end", "1")
+        self.call("lines", "sample", "3", "3", "turn")
+        page = self.call(*self.read, "--inspected")
+        self.assertEqual(page["reused"], [[1, 1], [3, 3]])
+        self.assertEqual(page["text"], "2 βeta\n")
+        self.assertTrue(page["automatic"])
+        self.assertEqual(self.call(*self.read, "--inspected")["text"], "")
+        self.assertEqual(self.call("read-stats")["counts"]["auto_reused"], 5)
+        self.assertIn("alpha", self.call(*self.read)["text"])
+        self.call(*self.read, "--full")
+        self.assertIn("alpha", self.call(*self.read, "--inspected")["text"])
+
+    def test_auto_boundaries(self):
+        self.call(*self.read)
+        for extra in [["--context", "other"], ["--revision", "r"], ["--base", "b"],
+                      ["--reviewer", "peer"]]:
+            self.assertIn("gamma", self.call(*self.read, "--inspected", *extra)["text"])
+        self.call("read", "sample", "--inspected", fail=True)
+        self.call(*self.read, "--inspected", "--full", fail=True)
+        self.env["CODEX_THREAD_ID"] = "two"
+        self.assertIn("alpha", self.call(*self.read, "--inspected")["text"])
+        del self.env["CODEX_THREAD_ID"]
+        self.assertIn("alpha", self.call(*self.read, "--inspected")["text"])
+        self.env["CODEX_THREAD_ID"] = "one"
+        self.file.write_text("alpha\nβeta\nchanged\n")
+        self.assertIn("alpha", self.call(*self.read, "--inspected")["text"])
+
+    def test_auto_cursor(self):
+        partial = self.call(*self.read, "--page-bytes", "10")
+        self.call(*self.read, "--cursor", partial["next"])
+        first = self.call(*self.read, "--inspected", "--page-bytes", "10")
+        self.assertIn("alpha", first["text"])
+        self.assertIn("gamma", self.call(*self.read, "--inspected", "--cursor", first["next"])["text"])
+        self.call(*self.read, "--start", "3")
+        self.call(*self.read, "--inspected", "--cursor", first["next"], fail=True)
+
     def test_receipt_union(self):
         a = self.call(*self.read, "--end", "1")["receipt"]
         b = self.call(*self.read, "--start", "3")["receipt"]

@@ -37,6 +37,8 @@ def add_commands(sub):
         if op in ("checkpoint", "resume"):
             focus_recovery.options(cmd)
         if op == "resume":
+            cmd.add_argument("--compact", action="store_true",
+                             help="Keep handoff fields and source exceptions without repeating matched scope")
             cmd.add_argument("--pending", action="store_true",
                              help="Group unchanged sources with no pending spans")
             cmd.add_argument("--brief", action="store_true",
@@ -217,6 +219,8 @@ def run(args, root, installed):
                     raise ValueError("Only untracked notes can use the legacy checkpoint path.")
                 print("Legacy checkpoint has no client label. Verify ownership and save a new checkpoint.",
                       file=sys.stderr)
+            if args.compact:
+                args.pending = True
             if "sources" in note:
                 note["sources"] = focus_recovery.resume(args, root, note["sources"])
             else:
@@ -230,7 +234,17 @@ def run(args, root, installed):
                 if interrupted:
                     note["interrupted_reads"] = interrupted
                     note["read_action"] = "Recheck pending selections from your checkpoint. Use --full."
-            print(json.dumps(note, ensure_ascii=False))
+            if args.compact:
+                sources = note.get("sources", {})
+                # Only elide metadata proven equal to the caller's scope.
+                # Preserve every exception, pending span, and usable cursor.
+                if sources.get("same_scope"):
+                    sources.pop("saved_scope")
+                    if sources.get("continuation") is None:
+                        sources.pop("continuation")
+                    if not sources["files"]:
+                        sources.pop("files")
+            print(json.dumps(note, ensure_ascii=False, separators=(",", ":") if args.compact else None))
             return 0
         code = 0
         if args.op == "verify":

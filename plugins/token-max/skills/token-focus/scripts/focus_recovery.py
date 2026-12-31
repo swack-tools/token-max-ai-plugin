@@ -404,6 +404,8 @@ def assist_options(parser):
     parser.add_argument("--cursor", help="Repeat the selection with this page cursor")
     parser.add_argument("--page-bytes", type=int, default=PAGE, help="Escaped text budget")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inspected", action="store_true",
+                      help="Automatically reuse all prior complete single pages inspected in this serial context")
     mode.add_argument("--ack", help="Comma-separated receipts of inspected pages in this context")
     mode.add_argument("--full", action="store_true", help="Show every requested row across pages")
 
@@ -420,6 +422,7 @@ def reset_reads(root):
         book.pop("patches", None)
         book.pop("tokens", None)
         book.pop("seen", None)
+        book.pop("complete", None)
         return pending
 
 
@@ -460,11 +463,6 @@ def assisted(args, root):
     def cursor(n):
         return str(n) + "-" + digest(json.dumps([seed, n]).encode())[:24]
 
-    if args.cursor:
-        n = int(args.cursor.split("-")[0])
-        if not lo <= n <= hi or args.cursor != cursor(n):
-            raise ValueError("Selection or file changed. Restart at the first page.")
-        lo = n
     with assist_book(root) if tracked else nullcontext({}) as book:
         tokens = book.setdefault("tokens", {})
         seen = book.setdefault("seen", {})
@@ -476,10 +474,25 @@ def assisted(args, root):
             raise ValueError("Combine at most 16 inspected receipts.")
         prior = [tokens.get(token, {}) for token in receipts]
         allowed = tracked and args.context and args.reviewer == "work" and not args.full
+        # A serial reader attests to every complete single page in this context.
+        # Never infer inspection from overlap statistics or incomplete page chains.
+        complete = book.setdefault("complete", {})
+        automatic = complete.get(key, []) if allowed and args.inspected else []
+        if args.inspected:
+            if not args.context:
+                raise ValueError("Use --inspected only with a unique context.")
+            # Freeze the coverage for paging. Intervening reads may invalidate
+            # a cursor, but must never silently enlarge its skipped ranges.
+            seed.extend(["inspected", automatic])
+        if args.cursor:
+            n = int(args.cursor.split("-")[0])
+            if not lo <= n <= hi or args.cursor != cursor(n):
+                raise ValueError("Selection or file changed. Restart at the first page.")
+            lo = n
         valid = allowed and bool(prior) and all(item.get("key") == key for item in prior)
         if args.ack and not valid and args.cursor:
             raise ValueError("Expired acknowledgment. Restart the selection without --ack.")
-        known = _merge([span for item in prior for span in item["spans"]]) if valid else []
+        known = _merge([span for item in prior for span in item["spans"]]) if valid else automatic
         body, skipped, shown = [], [], []
         size = 0
         for n in range(lo, hi+1):
@@ -509,6 +522,15 @@ def assisted(args, root):
         if overlap:
             result["overlap_lines"] = overlap
         if tracked:
+            if args.full:
+                complete.pop(key, None)
+            elif allowed and not args.cursor and not result["next"] and not args.ack:
+                complete[key] = _merge(complete.get(key, []) + shown)[-MAX_SPANS:]
+                _trim(complete, 64)
+            if args.inspected:
+                counters.update(auto_pages=1, auto_reused=len(skipped))
+                if skipped:
+                    result["automatic"] = True
             seen[key] = _merge(seen.get(key, []) + shown)[-MAX_SPANS:]
             _trim(seen, 64)
             plan = digest(json.dumps(seed).encode())
