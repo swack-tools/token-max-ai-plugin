@@ -39,7 +39,29 @@ const tools={write_stdin:async({session_id:id})=>{
 """ + cell + """
 assert.equal(results.length,7);
 assert.match(results[3].error,/probe/);
-assert.equal(yields,""" + str(4 if batch else 5) + ");"
+assert.equal(yields,0);"""
+            subprocess.run(["node","--input-type=module","-e",script],check=True)
+
+    def test_staggered_results(self):
+        for batch in (True, False):
+            cell = observer_cell([1,2,3], batch=batch)
+            script = """
+import assert from "node:assert/strict";
+let yields=0;
+const results=[],text=x=>results.push(x),yield_control=async()=>{yields++};
+const tools={write_stdin:async({session_id:id})=>{
+  if(id===3) {
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(yields,1);
+    assert.equal(results.length,2);
+  }
+  return {exit_code:id===1?1:0,output:""};
+}};
+""" + cell + """
+assert.equal(results.length,4);
+assert.equal(yields,1);
+assert.equal(results[0].result.exit_code,1);
+"""
             subprocess.run(["node","--input-type=module","-e",script],check=True)
 
     def test_replay(self):

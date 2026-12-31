@@ -132,7 +132,7 @@ def observer_cell(ids, launches=0, watcher=False, batch=False):
             'const waits = ' + json.dumps(waits) + ';\n' + """
 if (launch && jobs.some(cmd => typeof cmd !== "string" || !cmd.trim()))
   throw Error("Replace every null with an authorized independent command");
-let pending = jobs.length;
+let pending = jobs.length, scheduled = false;
 let seconds = 0, measured = true, windows = 0;
 function measure(result) {
   const n = result.wall_time_seconds;
@@ -162,7 +162,14 @@ await Promise.all(jobs.map(async (job, lane) => {
     measured = false;
     text({lane, id, error:String(error)});
   }
-  if (--pending > 0) await yield_control();
+  // Share one notification for results ready in the same microtask turn.
+  // No timer: a lone failure still surfaces while other jobs are running.
+  if (--pending > 0 && !scheduled) {
+    scheduled = true;
+    await Promise.resolve();
+    scheduled = false;
+    if (pending > 0) await yield_control();
+  }
 }));
 text("tm-observed-v1 " + (measured ? Math.round(seconds * 1000) : -1) + " " + windows);""")
 

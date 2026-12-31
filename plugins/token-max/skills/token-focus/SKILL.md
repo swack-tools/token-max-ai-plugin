@@ -47,6 +47,7 @@ When the generator is unavailable, default to `observeJobs` for one or more inde
 async function observeJobs(ids) {
   if (!ids.length || new Set(ids).size !== ids.length ||
       !ids.every(Number.isSafeInteger)) throw Error("Check session IDs");
+  let pending = ids.length, scheduled = false;
   await Promise.all(ids.map(async session_id => {
     try {
       const waits = [55000, 110000, 165000];
@@ -54,13 +55,17 @@ async function observeJobs(ids) {
         const result = await tools.write_stdin({session_id, chars:"", yield_time_ms});
         if (result.exit_code != null || result.output || result.session_id !== session_id || index === waits.length - 1) {
           text({session_id, result});
-          await yield_control();
-          return;
+          break;
         }
       }
     } catch (error) {
       text({session_id, error:String(error)});
-      await yield_control();
+    }
+    if (--pending > 0 && !scheduled) {
+      scheduled = true;
+      await Promise.resolve();
+      scheduled = false;
+      if (pending > 0) await yield_control();
     }
   }));
 }

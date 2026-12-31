@@ -64,7 +64,7 @@ def snapshot(folder, content):
     return target
 
 
-def changes(old, new):
+def changes(old, new, context=2):
     if old is None:
         return "first", new[:PREVIEW], len(new) > PREVIEW
     if old == new:
@@ -72,7 +72,7 @@ def changes(old, new):
     a, b = old.splitlines(True), new.splitlines(True)
     if len(a) + len(b) > 20000:
         return "changed", "Large diff. Compare the two evidence files.", True
-    parts = difflib.unified_diff(a, b, "previous", "current", n=2)
+    parts = difflib.unified_diff(a, b, "previous", "current", n=context)
     text = ""
     for piece in parts:
         text += piece if piece.endswith("\n") else piece + "\n\\ No newline\n"
@@ -170,8 +170,13 @@ def report(folder, command, pointer, auto=False):
                 # both evidence paths on truncation and all raw failure output.
                 choices = [result, short]
                 if status == "changed" and preview:
-                    choices.append(dict(report=1, code=0, status=status, truncated=False,
-                                        text=preview, full=False))
+                    # Hunk coordinates preserve location without repeating unchanged lines.
+                    # Never substitute a partial patch for a complete one.
+                    _, tight, cut = changes(old, text, context=0)
+                    for patch in (preview, tight if not cut else ""):
+                        if patch:
+                            choices.append(dict(report=1, code=0, status=status, truncated=False,
+                                                text=patch, full=False))
                 result = min(choices, key=size)
     if result["status"] in ("failed", "inspect"):
         pointer.unlink(missing_ok=True)
