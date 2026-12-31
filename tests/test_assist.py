@@ -29,6 +29,30 @@ class Assisted(unittest.TestCase):
         self.assertEqual(c.returncode, 0, c.stderr)
         return json.loads(c.stdout)
 
+    def test_preflight(self):
+        args = ["lines", "missing", "8", "10", "turn", "--also", "2", "8", "--also", "12", "13"]
+        self.assertEqual(self.call(*args, "--plan"),
+                         {"requested_ranges": [[2, 10], [12, 13]], "potential_duplicates": 1})
+        for extra in (["--also", "9", "8"], ["--cursor", "1"], ["--also", "1", "2"] * 14):
+            self.call(*args, "--plan", *extra, fail=True)
+
+    def test_compact(self):
+        source = "β  \n" * 39 + "last"
+        self.file.write_text(source)
+        args = ["lines", "sample", "1", "21", "turn", "--also", "20", "40", "--compact"]
+        page = self.call(*args)
+        self.assertTrue(page["compact"])
+        self.assertEqual(page["text"], source)
+        self.assertEqual(page["deduplicated"], 2)
+        self.assertTrue(self.call(*args, "--reviewer", "second")["text"].startswith("1 "))
+        gap = self.call("lines", "sample", "1", "20", "gap", "--also", "22", "40", "--compact")
+        self.assertNotIn("compact", gap)
+        first = self.call(*args, "--page-bytes", "140")
+        self.assertIsNotNone(first["next"])
+        self.call(*args[:-1], "--cursor", first["next"], fail=True)
+        rest = self.call(*args, "--cursor", first["next"])
+        self.assertEqual(first["text"] + rest["text"], source)
+
     def test_bundle(self):
         args = ["lines", "sample", "2", "3", "turn", "--also", "1", "2", "--also", "2", "9"]
         page = self.call(*args)

@@ -136,6 +136,8 @@ def main():
     lines.add_argument("end", type=int)
     lines.add_argument("label")
     lines.set_defaults(match=None, radius=12)
+    lines.add_argument("--plan", action="store_true", help="Preview requested spans without opening the file")
+    lines.add_argument("--compact", action="store_true", help="Drop redundant row numbers for continuous work pages")
     focus_recovery.assist_options(lines)
     sub.add_parser("read-stats", help="Local counts for this session and directory")
     patch = sub.add_parser("git-diff", help="Refresh a nonsensitive tracked patch against a commit")
@@ -166,6 +168,18 @@ def main():
             if a.ack is not None:
                 parser.error("Review requires fresh reads.")
             a.full = True
+        # Plan on positions only. Never infer that a previous snapshot is still valid.
+        spans = [[a.start, a.end], *a.also]
+        if len(spans) > 16 or any(not 1 <= x <= y for x, y in spans):
+            parser.error("Choose at most 16 valid ranges.")
+        merged = a.planned_ranges = focus_recovery._merge(spans)
+        if a.plan:
+            if a.cursor or a.ack is not None or a.inspected:
+                parser.error("Plan before paging or acknowledging.")
+            total = sum(y-x+1 for x, y in spans)
+            unique = sum(y-x+1 for x, y in merged)
+            print(json.dumps(dict(requested_ranges=merged, potential_duplicates=total-unique)))
+            return
         a.op, a.context = "read", a.label
     installed = Path(__file__).resolve().parent == ROOT.resolve()
     work_root = ROOT if installed else ROOT.with_name("token-max-focus")
