@@ -75,6 +75,19 @@ class Reads(unittest.TestCase):
                          [dict(path=str(self.source), pending=[], state="same_bytes")])
         self.page(*self.ctx, "--reuse", first["receipt"], code=2)
 
+    def test_compact_revalidates_and_revokes(self):
+        self.page(*self.ctx)
+        self.call("read", self.source, *self.ctx)
+        self.call("checkpoint", "task", *self.rev, "--file", self.source)
+        note = self.call("resume", "task", *self.rev, "--compact")
+        self.assertTrue(all(note[k] == "value" for k in focus_work.FIELDS))
+        self.assertNotIn("saved_scope", note["sources"])
+        self.assertEqual(note["sources"]["unchanged_without_pending"], 1)
+        self.assertNotIn("reused", self.call("read", self.source, *self.ctx, "--inspected"))
+        self.source.unlink()
+        self.assertEqual(self.call("resume", "task", *self.rev, "--compact")["sources"]["files"][0]["state"], "unavailable")
+        self.assertIn("saved_scope", self.call("resume", "task", "--compact")["sources"])
+
     def test_pending_summary(self):
         self.page(*self.ctx)
         self.call("checkpoint", "task", *self.rev, "--file", self.source)
