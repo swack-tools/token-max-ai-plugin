@@ -81,8 +81,16 @@ class WorkTests(unittest.TestCase):
         result = self.invoke(*args)
         self.assertFalse(result["full"])
         self.assertFalse(result["truncated"])
-        self.assertEqual(result["text"], focus_work.changes(prefix+"before\n", prefix+"after\n")[1])
+        self.assertEqual(result["text"], focus_work.changes(prefix+"before\n", prefix+"after\n", context=0)[1])
         self.assertEqual(self.invoke(*args)["status"], "unchanged")
+
+    def test_tight_diff(self):
+        old = "a\nb\nc\nd\ne\nf"
+        new = "a\nX\nc\nd\ne\nf\n"
+        _, delta, cut = focus_work.changes(old, new, context=0)
+        self.assertFalse(cut)
+        self.assertIn("@@ -2 +2 @@\n-b\n+X", delta)
+        self.assertIn("@@ -6 +6 @@\n-f\n\\ No newline\n+f", delta)
 
     def test_auto(self):
         p = self.dir/"data"

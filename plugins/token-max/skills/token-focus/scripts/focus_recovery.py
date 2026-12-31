@@ -400,6 +400,8 @@ def compare(args, root):
 
 def assist_options(parser):
     options(parser)
+    parser.add_argument("--also", nargs=2, type=int, metavar=("START", "END"), action="append",
+                        default=[], help="Merge another same-file range before paging")
     parser.add_argument("--context", help="Unique turn/reset label for acknowledged reads")
     parser.add_argument("--cursor", help="Repeat the selection with this page cursor")
     parser.add_argument("--page-bytes", type=int, default=PAGE, help="Escaped text budget")
@@ -456,10 +458,22 @@ def assisted(args, root):
     text = _read(args.path)
     lines = text.splitlines(keepends=True)
     lo, hi = _window(args, lines)
+    # Merge only within this snapshot. A gap is never a delivered line.
+    if len(args.also) > 15:
+        raise ValueError("Choose at most 16 ranges per read.")
+    spans = [[lo, hi]]
+    for start, end in args.also:
+        if not 1 <= start <= end or start > len(lines):
+            raise ValueError("Invalid additional range.")
+        spans.append([start, min(end, len(lines))])
+    selection = _merge(spans)
+    lo, hi = selection[0][0], selection[-1][1]
     # Bind the receipt to the complete file, even for a one-line selection.
     key = digest(json.dumps([_path(args.path), digest(text.encode()), label(args.context),
                              label(args.reviewer), label(args.base), label(args.revision)]).encode())
     seed = [key, lo, hi, args.ack, args.full]
+    if args.also:
+        seed.append(spans)
     def cursor(n):
         return str(n) + "-" + digest(json.dumps([seed, n]).encode())[:24]
 
@@ -495,8 +509,10 @@ def assisted(args, root):
         known = _merge([span for item in prior for span in item["spans"]]) if valid else automatic
         body, skipped, shown = [], [], []
         size = 0
-        for n in range(lo, hi+1):
+        through, following = lo - 1, None
+        for n in (i for a, b in selection for i in range(max(lo, a), b + 1)):
             if any(a <= n <= b for a, b in known):
+                through = n
                 skipped.append([n, n])
                 continue
             row = str(n) + " " + lines[n-1].rstrip("\r\n") + "\n"
@@ -504,16 +520,24 @@ def assisted(args, root):
             if size + cost > args.page_bytes:
                 if not shown and not skipped:
                     raise ValueError("Increase --page-bytes or use compact-read for long lines.")
+                following = n
                 break
+            through = n
             body.append(row)
             shown.append([n, n])
             size += cost
-        through = lo + len(shown) + len(skipped) - 1
         result = dict(assisted_read=1, start=lo, through=through, lines=len(lines), text="".join(body),
-                      next=cursor(through+1) if through < hi else None)
+                      next=cursor(following) if following else None)
+        if args.also:
+            result["ranges"] = [[max(a, lo), min(b, through)] for a, b in selection
+                                if b >= lo and a <= through]
+            duplicates = sum(min(b, through) - max(a, lo) + 1 for a, b in spans
+                             if b >= lo and a <= through) - len(shown) - len(skipped)
+            result["deduplicated"] = duplicates
+            counters["deduplicated"] += duplicates
         if args.ack and not valid:
             seed[3] = None
-            result["next"] = None if through == hi else cursor(through+1)
+            result["next"] = cursor(following) if following else None
             result["fallback"] = "No matching acknowledgment. Omit --ack on continuation."
             counters["fallbacks"] += 1
         if skipped:
@@ -535,7 +559,7 @@ def assisted(args, root):
             _trim(seen, 64)
             plan = digest(json.dumps(seed).encode())
             if result["next"]:
-                pending[plan] = [through+1, hi]
+                pending[plan] = [following, hi]
                 _trim(pending, 64)
             else:
                 pending.pop(plan, None)
@@ -548,7 +572,7 @@ def assisted(args, root):
                 _trim(tokens, 64)
                 result["receipt"] = token
                 if overlap and not result["next"] and not args.ack:
-                    result["hint"] = ("After full inspection, next same-context overlap only: --ack="
+                    result["hint"] = ("Bundle ranges with --also. After inspection in this context: --ack="
                                       + token)
             elif overlap and not args.context and not args.full and args.reviewer == "work":
                 result["hint"] = "For future overlaps use --context TURN-RESET from the first read."

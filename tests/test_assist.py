@@ -29,6 +29,33 @@ class Assisted(unittest.TestCase):
         self.assertEqual(c.returncode, 0, c.stderr)
         return json.loads(c.stdout)
 
+    def test_bundle(self):
+        args = ["lines", "sample", "2", "3", "turn", "--also", "1", "2", "--also", "2", "9"]
+        page = self.call(*args)
+        self.assertEqual(page["text"], "1 alpha\n2 βeta\n3 gamma\n")
+        self.assertEqual(page["ranges"], [[1, 3]])
+        self.assertEqual(page["deduplicated"], 3)
+        self.assertEqual(self.call("read-stats")["counts"]["deduplicated"], 3)
+        review = self.call(*args, "--reviewer", "independent")
+        self.assertEqual(page["text"], review["text"])
+        self.assertNotIn("receipt", review)
+        for pair in [("4","5"), ("0","2"), ("3","1")]:
+            self.call(*self.read, "--also", *pair, fail=True)
+        self.call(*self.read, *(["--also", "1", "2"] * 16), fail=True)
+
+    def test_bundle_gaps_and_cursor(self):
+        args = [*self.read, "--end", "1", "--also", "3", "3"]
+        page = self.call(*args)
+        self.assertEqual(page["ranges"], [[1, 1], [3, 3]])
+        self.assertEqual(self.call(*self.read, "--ack", page["receipt"])["text"], "2 βeta\n")
+        first = self.call(*args, "--page-bytes", "9")
+        self.assertEqual(first["through"], 1)
+        self.call(*self.read, "--cursor", first["next"], fail=True)
+        last = self.call(*args, "--cursor", first["next"])
+        self.assertEqual(last["start"], 3)
+        self.assertEqual(last["text"], "3 gamma\n")
+        self.assertIsNone(last["next"])
+
     def test_inspected_serial_reads(self):
         self.call(*self.read, "--end", "1")
         self.call("lines", "sample", "3", "3", "turn")
