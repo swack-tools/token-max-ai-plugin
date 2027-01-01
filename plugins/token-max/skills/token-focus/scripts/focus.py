@@ -130,6 +130,16 @@ def main():
     import focus_recovery
     focus_recovery.commands(sub)
     focus_recovery.assist_options(sub.choices["read"])
+    quick = sub.add_parser("slice", help="Fresh work read: slice FILE 1:20 15:40")
+    quick.add_argument("path", type=Path)
+    quick.add_argument("spans", nargs="+", metavar="START:END")
+    quick.add_argument("--cursor")
+    quick.add_argument("--page-bytes", type=int, default=2600)
+    quick.add_argument("--full", action="store_true")
+    focus_recovery.options(quick)
+    quick.set_defaults(match=None, radius=12, compact=True, context=None, ack=None,
+                       inspected=False, plan=False, quick=True)
+    sub.add_parser("check-page", help="Check a saved assisted JSON page on stdin before acknowledgment")
     lines = sub.add_parser("lines", help="Read FILE START END TURN-RESET")
     lines.add_argument("path", type=Path)
     lines.add_argument("start", type=int)
@@ -165,8 +175,13 @@ def main():
     follow.add_argument("--budget-ms", type=int, default=340000)
     follow.add_argument("--limit-ms", type=int, help="Remaining authorization or host cap")
     a = parser.parse_args()
-    if a.op == "lines":
-        if a.context is not None or not a.label.strip() or a.start < 1 or a.end < a.start:
+    if a.op == "slice":
+        import re
+        if len(a.spans) > 16 or any(not re.fullmatch(r"[0-9]{1,9}:[0-9]{1,9}", x) for x in a.spans):
+            parser.error("Choose up to 16 START:END spans.")
+        (a.start, a.end), *a.also = [list(map(int, x.split(":"))) for x in a.spans]
+    if a.op in ("lines", "slice"):
+        if a.op == "lines" and (a.context is not None or not a.label.strip()):
             parser.error("Choose a positive range and one unique context label.")
         if a.reviewer != "work":
             if a.ack is not None:
@@ -184,7 +199,7 @@ def main():
             unique = sum(y-x+1 for x, y in merged)
             print(json.dumps(dict(requested_ranges=merged, potential_duplicates=total-unique)))
             return
-        a.op, a.context = "read", a.label
+        a.op, a.context = "read", getattr(a, "label", None)
     installed = Path(__file__).resolve().parent == ROOT.resolve()
     work_root = ROOT if installed else ROOT.with_name("token-max-focus")
     try:
@@ -218,6 +233,14 @@ def main():
                 focus_work.git_report(a, work_root, emit_page)
             except subprocess.CalledProcessError as exc:
                 parser.error(f"Git failed with exit {exc.returncode}.")
+            return
+        if a.op == "check-page":
+            raw = sys.stdin.buffer.read(32769)
+            if len(raw) > 32768:
+                parser.error("Page too large. Retry fresh with --full.")
+            with focus_recovery.assist_book(work_root) as book:
+                token = focus_recovery.check_page(raw, book)
+                emit_page(dict(complete=True, receipt=token))
             return
         if a.op == "read-stats":
             with focus_recovery.assist_book(work_root) as book:
