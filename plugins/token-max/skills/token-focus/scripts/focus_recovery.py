@@ -418,6 +418,18 @@ def assist_book(root):
                                                   revision=None, base=None))
 
 
+def check_page(raw, book):
+    """Match the exact emitted page. Inspection remains a separate decision."""
+    try:
+        page = json.loads(raw)
+        token = page["receipt"]
+        if book["tokens"][token].get("page") == digest(raw.rstrip(b"\r\n")):
+            return token
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("Invalid page or expired receipt. Restart with --full.") from exc
+    raise ValueError("Incomplete, changed or unknown page. Restart with --full and a new context.")
+
+
 def reset_reads(root):
     with assist_book(root) as book:
         pending = len(book.pop("pending", {}))
@@ -481,6 +493,9 @@ def assisted(args, root):
     compact = getattr(args, "compact", False) and args.reviewer == "work" and not args.full
     if compact:
         seed.append("compact")
+    quick = getattr(args, "quick", False)
+    if quick:
+        seed.append("slice")
     def cursor(n):
         return str(n) + "-" + digest(json.dumps([seed, n]).encode())[:24]
 
@@ -587,6 +602,10 @@ def assisted(args, root):
                 if overlap and not result["next"] and not args.ack:
                     result["hint"] = ("Bundle ranges with --also. After inspection in this context: --ack="
                                       + token)
-            elif overlap and not args.context and not args.full and args.reviewer == "work":
+                # Store a fingerprint only. The caller supplies the retained bytes.
+                tokens[token]["page"] = digest(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode())
+            elif overlap and not quick and not args.context and not args.full and args.reviewer == "work":
                 result["hint"] = "For future overlaps use --context TURN-RESET from the first read."
+        if quick:
+            result["slice"] = True
         yield text, result

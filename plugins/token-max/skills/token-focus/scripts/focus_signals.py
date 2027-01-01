@@ -107,6 +107,11 @@ def observe(state, t, event_type, payload, since=None, previous=None):
                 request(state, t, usage[0], usage[2])
 
 
+def _transport_warning(text):
+    # Serialized source can quote the diagnostic verbatim.
+    return any(line.lstrip().startswith("Warning: truncated output") for line in text.split("\n"))
+
+
 def output(state, t, value):
     if not isinstance(value, (str, list)):
         return
@@ -128,6 +133,10 @@ def output(state, t, value):
                 del seen[next(iter(seen))]
     parts = [value] if isinstance(value, str) else [
         part.get("text", "") for part in value or [] if isinstance(part, dict)]
+    if any(isinstance(part, str) and '"assisted_read":1' in part for part in parts):
+        evidence = {}
+        read_evidence(evidence, "\n".join(x for x in parts if isinstance(x, str)))
+        _add(state, t, **evidence)
     row = bucket(state, t)
     repeated_before = row[1]
     seen = state.setdefault("lines", {})
@@ -138,7 +147,7 @@ def output(state, t, value):
     for part in parts:
         if not isinstance(part, str) or part.startswith("data:image/"):
             continue
-        truncated |= "Warning: truncated output" in part
+        truncated |= _transport_warning(part)
         for line in part.splitlines():
             line = line.strip()
             if len(line) < 40 or len(line) > 8192:
@@ -554,28 +563,54 @@ def read_evidence(state, output):
     import json
     if '"assisted_read":1' not in output:
         return
-    for line in output.splitlines():
-        if not line.startswith('{"assisted_read":1,') or len(line) > 32768:
+    warned = _transport_warning(output)
+    for line in output.split("\n"):
+        if not line.startswith('{"assisted_read":1,'):
             continue
         try:
+            if len(line) > 32768 or warned:
+                raise ValueError
             page = json.loads(line)
             lo, hi = page["start"], page["through"]
             spans = page.get("reused", [])
             if not (isinstance(page["text"], str) and isinstance(spans, list)
                     and type(lo) is int and type(hi) is int and 1 <= lo <= hi <= 1048576):
-                continue
-            used = 0
-            last = lo-1
+                raise ValueError
+            # Count requested positions only. A gap between bundled spans is not a row.
+            ranges = page.get("ranges", [[lo, hi]])
+            if not isinstance(ranges, list) or not ranges or len(ranges) > 16:
+                raise ValueError
+            last, count = lo-1, 0
+            for a, b in ranges:
+                if type(a) is not int or type(b) is not int or not last < a <= b <= hi:
+                    raise ValueError
+                count += b-a+1
+                last = b
+            if ranges[0][0] != lo or last != hi:
+                raise ValueError
+            last, used = lo-1, 0
             for a, b in spans:
                 if type(a) is not int or type(b) is not int or not last < a <= b <= hi:
+                    raise ValueError
+                if not any(x <= a <= b <= y for x, y in ranges):
                     raise ValueError
                 used += b-a+1
                 last = b
             repeat = page.get("overlap_lines", 0)
-            if type(repeat) is not int or not 0 <= repeat <= hi-lo+1-used:
-                continue
+            if type(repeat) is not int or not 0 <= repeat <= count-used:
+                raise ValueError
+            if page.get("compact"):
+                if used or count != hi-lo+1 or len(page["text"].splitlines()) != count:
+                    raise ValueError
+            elif page["text"].count("\n") != count-used:
+                raise ValueError
         except (ValueError, KeyError, TypeError, RecursionError):
+            state["read_uncertain"] = state.get("read_uncertain", 0) + 1
             continue
+        if page.get("compact"):
+            state["compact_complete"] = state.get("compact_complete", 0) + 1
+        if page.get("slice"):
+            state["slice_complete"] = state.get("slice_complete", 0) + 1
         for key, value in (("read_pages", 1), ("read_overlap", repeat),
                            ("read_reused", used), ("read_fallback", int("fallback" in page))):
             state[key] = state.get(key, 0) + value
@@ -583,7 +618,8 @@ def read_evidence(state, output):
 def pressure(state, now, limit=None):
     """Report only observed input. Never infer a provider charge or change settings."""
     expire(state, now)
-    keys = ("high_requests", "high_fresh", "high_recovery", "measured_requests", "fresh_input", "recovery_input", "cold", "first_context",
+    keys = ("read_uncertain", "read_pages", "slice_complete", "compact_complete",
+            "high_requests", "high_fresh", "high_recovery", "measured_requests", "fresh_input", "recovery_input", "cold", "first_context",
             "first_fresh", "measured_first", "images", "large_images", "duplicate_images")
     totals = {k: sum(row.get(k, 0) for row in state["detail"].values()) for k in keys}
     recent = sum(0 <= now-t < 1800 for t in state.get("resets", {}).values())
@@ -599,6 +635,8 @@ def pressure(state, now, limit=None):
         alerts.append("High recovery share")
     if totals["cold"] >= 2:
         alerts.append("Repeated low cache hits")
+    if totals["read_uncertain"]:
+        alerts.append(f'{totals["read_uncertain"]} uncertain read pages. Retry fresh before reuse.')
     if totals["high_requests"]:
         alerts.append("High uncached input: {high_requests} requests at 20k+ "
                       "({high_recovery} recovery, {high_fresh:,} fresh tokens total)".format(**totals))

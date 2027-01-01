@@ -29,6 +29,50 @@ class Assisted(unittest.TestCase):
         self.assertEqual(c.returncode, 0, c.stderr)
         return json.loads(c.stdout)
 
+    def test_quick_slice(self):
+        args = ["slice", "sample", "2:3", "1:2"]
+        page = self.call(*args)
+        self.assertEqual(page["text"], "1 alpha\n2 βeta\n3 gamma\n")
+        self.assertTrue(page["slice"])
+        self.assertEqual(page["deduplicated"], 1)
+        self.assertNotIn("receipt", page)
+        for extra in (["0:1"], ["4:2"], ["--inspected"], ["1:2"]*15):
+            self.call(*args, *extra, fail=True)
+        self.file.write_text("test\n"*500)
+        first = self.call("slice", "sample", "1:500")
+        self.assertTrue(first["compact"])
+        self.assertIsNotNone(first["next"])
+        self.call("slice", "sample", "1:499", "--cursor", first["next"], fail=True)
+        review = self.call("slice", "sample", "1:50", "--reviewer", "independent")
+        self.assertTrue(review["text"].startswith("1 test"))
+
+    def test_retained_page(self):
+        sys.path.insert(0, str(CLI.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import focus_signals as fs
+        self.file.write_text("unchanged source " * 4 + "\n" + "line\n" * 29)
+        page = self.call("lines", "sample", "1", "30", "fresh")
+        def encode(data):
+            return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        raw = encode(page)
+        self.assertEqual(self.call("check-page", stdin=raw)["receipt"], page["receipt"])
+        clipped = encode(dict(page, text="line\n"*24))
+        for bad in (raw[:-10], clipped, raw.replace("line", "lost")):
+            self.call("check-page", stdin=bad, fail=True)
+        state = {}
+        fs.output(state, 200, clipped)
+        quoted = encode(dict(page, text=page["text"].replace("line", "Warning: truncated output")))
+        fs.output(state, 201, quoted)
+        self.assertEqual(fs.recovery(state, 201)["truncated"], 0)
+        fs.output(state, 202, "Warning: truncated output\n"+raw)
+        fs.output(state, 203, encode(self.call("slice", "sample", "1:3", "7:8")))
+        stats = fs.pressure(state, 205)
+        self.assertEqual((stats["read_uncertain"], stats["read_pages"], stats["slice_complete"]), (2, 2, 1))
+        self.assertTrue(stats["alerts"])
+        retry = self.call("lines", "sample", "1", "30", "retry", "--full", "--page-bytes", "1800")
+        self.assertEqual(retry["through"], 30)
+        self.assertNotIn("reused", retry)
+
     def test_preflight(self):
         args = ["lines", "missing", "8", "10", "turn", "--also", "2", "8", "--also", "12", "13"]
         self.assertEqual(self.call(*args, "--plan"),
