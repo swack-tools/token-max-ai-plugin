@@ -107,6 +107,11 @@ def observe(state, t, event_type, payload, since=None, previous=None):
                 request(state, t, usage[0], usage[2])
 
 
+def _transport_warning(text):
+    # Serialized source can quote the diagnostic verbatim.
+    return any(line.lstrip().startswith("Warning: truncated output") for line in text.split("\n"))
+
+
 def output(state, t, value):
     if not isinstance(value, (str, list)):
         return
@@ -142,7 +147,7 @@ def output(state, t, value):
     for part in parts:
         if not isinstance(part, str) or part.startswith("data:image/"):
             continue
-        truncated |= "Warning: truncated output" in part
+        truncated |= _transport_warning(part)
         for line in part.splitlines():
             line = line.strip()
             if len(line) < 40 or len(line) > 8192:
@@ -558,11 +563,12 @@ def read_evidence(state, output):
     import json
     if '"assisted_read":1' not in output:
         return
+    warned = _transport_warning(output)
     for line in output.split("\n"):
         if not line.startswith('{"assisted_read":1,'):
             continue
         try:
-            if len(line) > 32768 or "Warning: truncated output" in output:
+            if len(line) > 32768 or warned:
                 raise ValueError
             page = json.loads(line)
             lo, hi = page["start"], page["through"]

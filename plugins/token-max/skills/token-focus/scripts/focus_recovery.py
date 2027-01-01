@@ -419,14 +419,14 @@ def assist_book(root):
 
 
 def check_page(raw, book):
-    """Match the exact emitted page, without recording or inferring inspection."""
+    """Match the exact emitted page. Inspection remains a separate decision."""
     try:
         page = json.loads(raw)
         token = page["receipt"]
         if book["tokens"][token].get("page") == digest(raw.rstrip(b"\r\n")):
             return token
-    except (KeyError, TypeError, ValueError, RecursionError):
-        pass
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("Invalid page or expired receipt. Restart with --full.") from exc
     raise ValueError("Incomplete, changed or unknown page. Restart with --full and a new context.")
 
 

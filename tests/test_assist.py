@@ -61,7 +61,9 @@ class Assisted(unittest.TestCase):
             self.call("check-page", stdin=bad, fail=True)
         state = {}
         fs.output(state, 200, clipped)
-        fs.output(state, 201, raw)
+        quoted = encode(dict(page, text=page["text"].replace("line", "Warning: truncated output")))
+        fs.output(state, 201, quoted)
+        self.assertEqual(fs.recovery(state, 201)["truncated"], 0)
         fs.output(state, 202, "Warning: truncated output\n"+raw)
         fs.output(state, 203, encode(self.call("slice", "sample", "1:3", "7:8")))
         stats = fs.pressure(state, 205)
