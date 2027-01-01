@@ -137,7 +137,11 @@ def main():
     lines.add_argument("label")
     lines.set_defaults(match=None, radius=12)
     lines.add_argument("--plan", action="store_true", help="Preview requested spans without opening the file")
-    lines.add_argument("--compact", action="store_true", help="Drop redundant row numbers for continuous work pages")
+    layout = lines.add_mutually_exclusive_group()
+    layout.add_argument("--compact", action="store_true", default=True,
+                        help="Drop redundant row numbers on continuous work pages (default)")
+    layout.add_argument("--numbered", dest="compact", action="store_false",
+                        help="Always show line numbers")
     focus_recovery.assist_options(lines)
     sub.add_parser("read-stats", help="Local counts for this session and directory")
     patch = sub.add_parser("git-diff", help="Refresh a nonsensitive tracked patch against a commit")

@@ -37,6 +37,8 @@ def add_commands(sub):
         if op in ("checkpoint", "resume"):
             focus_recovery.options(cmd)
         if op == "resume":
+            cmd.add_argument("--lean", action="store_true",
+                             help="Compact resume with references to identical handoff fields")
             cmd.add_argument("--compact", action="store_true",
                              help="Keep handoff fields and source exceptions without repeating matched scope")
             cmd.add_argument("--pending", action="store_true",
@@ -224,6 +226,17 @@ def run(args, root, installed):
                     raise ValueError("Only untracked notes can use the legacy checkpoint path.")
                 print("Legacy checkpoint has no client label. Verify ownership and save a new checkpoint.",
                       file=sys.stderr)
+            if args.lean:
+                args.compact = True
+                # References always point directly to literal text in this response.
+                # Never remove a field based on a previous turn or saved receipt.
+                seen = {}
+                for field in FIELDS:
+                    value = note[field]
+                    if value in seen and len(value) >= 40:
+                        note[field] = {"same_as": seen[value]}
+                    else:
+                        seen[value] = field
             if args.compact:
                 args.pending = True
             if "sources" in note:

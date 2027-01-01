@@ -18,12 +18,25 @@ class PressureTests(unittest.TestCase):
             fs.request(state, t+2, 1000, 101000)
             fs.request(state, t+3, 500, 102000)
         row = fs.pressure(state, 310, 120000)
-        self.assertEqual(len(row["alerts"]), 4)
+        self.assertEqual(len(row["alerts"]), 5)
         self.assertEqual(row["recovery_input"], 270000)
         self.assertEqual(row["fresh_input"], 271500)
         self.assertEqual(row["cold"], 3)
-        self.assertEqual(len(fs.pressure(state, 310, None)["alerts"]), 3)
+        self.assertEqual(len(fs.pressure(state, 310, None)["alerts"]), 4)
         self.assertEqual(fs.pressure(state, 5000, 120000)["alerts"], [])
+
+    def test_high_requests(self):
+        state = {}
+        fs.request(state, 100, 19999, 80000)
+        self.assertFalse(fs.pressure(state, 101)["alerts"])
+        fs.request(state, 102, 20000, 100000)
+        fs.compacted(state, 103, {})
+        fs.request(state, 104, 123, 500)
+        fs.request(state, 105, 30000, 40000)
+        row = fs.pressure(state, 106)
+        self.assertEqual((row["high_requests"], row["high_recovery"], row["high_fresh"]), (2, 1, 50000))
+        self.assertIn("High uncached input", " ".join(row["alerts"]))
+        self.assertEqual(fs.pressure(state, 5000)["high_requests"], 0)
 
     def test_image_counts(self):
         state = {}
