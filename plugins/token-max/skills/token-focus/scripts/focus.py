@@ -134,7 +134,10 @@ def main():
     quick.add_argument("path", type=Path)
     quick.add_argument("spans", nargs="+", metavar="START:END")
     quick.add_argument("--cursor")
-    quick.add_argument("--page-bytes", type=int, default=2600)
+    budget = quick.add_mutually_exclusive_group()
+    budget.add_argument("--page-bytes", type=int, default=2600)
+    budget.add_argument("--batch-size", type=int, choices=range(1, 9),
+                        help="Divide 2600 text bytes among simultaneous reads")
     quick.add_argument("--full", action="store_true")
     focus_recovery.options(quick)
     quick.set_defaults(match=None, radius=12, compact=True, context=None, ack=None,
@@ -177,6 +180,11 @@ def main():
     a = parser.parse_args()
     if a.op == "slice":
         import re
+        if a.batch_size:
+            a.page_bytes = 2600 // a.batch_size
+        # Accept only literal numeric print ranges. Never evaluate a program.
+        if len(a.spans) == 1 and re.fullmatch(r"[0-9]+,[0-9]+p(?:;[0-9]+,[0-9]+p){0,15}", a.spans[0]):
+            a.spans = [part[:-1].replace(",", ":") for part in a.spans[0].split(";")]
         if len(a.spans) > 16 or any(not re.fullmatch(r"[0-9]{1,9}:[0-9]{1,9}", x) for x in a.spans):
             parser.error("Choose up to 16 START:END spans.")
         (a.start, a.end), *a.also = [list(map(int, x.split(":"))) for x in a.spans]
