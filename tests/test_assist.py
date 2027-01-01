@@ -46,6 +46,46 @@ class Assisted(unittest.TestCase):
         review = self.call("slice", "sample", "1:50", "--reviewer", "independent")
         self.assertTrue(review["text"].startswith("1 test"))
 
+    def test_shared_budget(self):
+        self.file.write_text("test\n"*500)
+        args = ["slice", "sample", "1,250p;201,500p", "--batch-size", "4"]
+        first = self.call(*args)
+        self.assertLessEqual(len(first["text"].encode()), 650)
+        self.assertTrue(first["next"])
+        second = self.call(*args, "--cursor", first["next"])
+        self.assertEqual(second["start"], first["through"]+1)
+        for bad in ("1,3p;q", "1,3p;", "1,3e", "1,3p;4,5p;w file"):
+            self.call("slice", "sample", bad, fail=True)
+        self.call(*args, "--page-bytes", "300", fail=True)
+        self.call("slice", "sample", "1:3", "--batch-size", "9", fail=True)
+
+    def test_sibling_delivery(self):
+        sys.path.insert(0, str(CLI.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import focus_signals as fs
+        page = self.call("slice", "sample", "1:3")
+        raw = json.dumps(page, ensure_ascii=False, separators=(",", ":"))
+        state = {}
+        fs.output(state, 200, "Warning: truncated output\n"+raw+"\n"+raw[:-6])
+        fs.output(state, 201, raw.replace("alpha", "other"))
+        fs.output(state, 202, raw)
+        stats = fs.pressure(state, 205)
+        self.assertEqual((stats["read_uncertain"], stats["read_pages"], stats["intact_siblings"]), (2, 2, 1))
+
+    def test_retained_media(self):
+        sys.path.insert(0, str(CLI.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import focus_signals as fs
+        state = {}
+        image = dict(type="input_image", image_url="private")
+        for t in (201, 201, 202):
+            fs.compacted(state, t, dict(replacement_history=[
+                None, dict(content=[image, None]), dict(output=[image]), dict(content="text")]))
+        stats = fs.pressure(state, 203)
+        self.assertEqual((stats["media_resets"], stats["retained_images"]), (2, 4))
+        self.assertNotIn("private", str(state))
+        self.assertEqual(fs.pressure(state, 8000)["media_resets"], 0)
+
     def test_retained_page(self):
         sys.path.insert(0, str(CLI.parent))
         self.addCleanup(sys.path.pop, 0)

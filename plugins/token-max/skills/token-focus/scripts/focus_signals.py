@@ -60,7 +60,16 @@ def compacted(state, t, payload):
         del resets[next(iter(resets))]
     state.update(window=window, reset_at=t, after=2, before=dict.fromkeys(state.get("lines", {}), 1))
     state.pop("current", None)
-    _add(state, t, resets=1)
+    history = payload.get("replacement_history")
+    images = 0
+    for entry in history if isinstance(history, list) else ():
+        if isinstance(entry, dict):
+            for field in ("content", "output"):
+                parts = entry.get(field)
+                if isinstance(parts, list):
+                    images += sum(isinstance(x, dict) and x.get("type") in ("input_image", "image")
+                                  for x in parts)
+    _add(state, t, resets=1, retained_images=images, media_resets=int(images > 0))
     latest = payload.get("latest_token_usage_record")
     if unique and isinstance(latest, dict) and latest.get("response_id") == rid:
         usage = _usage(latest.get("usage"))
@@ -568,9 +577,18 @@ def read_evidence(state, output):
         if not line.startswith('{"assisted_read":1,'):
             continue
         try:
-            if len(line) > 32768 or warned:
+            if len(line) > 32768:
                 raise ValueError
             page = json.loads(line)
+            if "stamp" in page:
+                stamp = page.pop("stamp")
+                body = json.dumps(page, ensure_ascii=False, separators=(",", ":"))
+                expected = hashlib.sha256(body.encode()).hexdigest()[:16]
+                if (page.get("slice") is not True or stamp != expected
+                        or line != body[:-1] + ',"stamp":"' + expected + '"}'):
+                    raise ValueError
+            elif warned:
+                raise ValueError
             lo, hi = page["start"], page["through"]
             spans = page.get("reused", [])
             if not (isinstance(page["text"], str) and isinstance(spans, list)
@@ -609,6 +627,8 @@ def read_evidence(state, output):
             continue
         if page.get("compact"):
             state["compact_complete"] = state.get("compact_complete", 0) + 1
+        if warned:
+            state["intact_siblings"] = state.get("intact_siblings", 0) + 1
         if page.get("slice"):
             state["slice_complete"] = state.get("slice_complete", 0) + 1
         for key, value in (("read_pages", 1), ("read_overlap", repeat),
@@ -618,7 +638,7 @@ def read_evidence(state, output):
 def pressure(state, now, limit=None):
     """Report only observed input. Never infer a provider charge or change settings."""
     expire(state, now)
-    keys = ("read_uncertain", "read_pages", "slice_complete", "compact_complete",
+    keys = ("retained_images", "media_resets", "intact_siblings", "read_uncertain", "read_pages", "slice_complete", "compact_complete",
             "high_requests", "high_fresh", "high_recovery", "measured_requests", "fresh_input", "recovery_input", "cold", "first_context",
             "first_fresh", "measured_first", "images", "large_images", "duplicate_images")
     totals = {k: sum(row.get(k, 0) for row in state["detail"].values()) for k in keys}
@@ -629,6 +649,8 @@ def pressure(state, now, limit=None):
     alerts = []
     if type(limit) is int and limit > 0 and retained * 10 > limit * 7:
         alerts.append("High retained context")
+    if totals["media_resets"] >= 2:
+        alerts.append("Images retained across resets. Check saved evidence before resending.")
     if recent >= 3:
         alerts.append("Frequent resets")
     if totals["recovery_input"] * 10 > totals["fresh_input"] * 3:

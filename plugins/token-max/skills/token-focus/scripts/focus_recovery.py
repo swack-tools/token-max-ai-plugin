@@ -608,4 +608,7 @@ def assisted(args, root):
                 result["hint"] = "For future overlaps use --context TURN-RESET from the first read."
         if quick:
             result["slice"] = True
+            # Detect accidental transport damage independently for each sibling.
+            body = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+            result["stamp"] = digest(body.encode())[:16]
         yield text, result
