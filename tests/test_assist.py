@@ -46,6 +46,16 @@ class Assisted(unittest.TestCase):
         review = self.call("slice", "sample", "1:50", "--reviewer", "independent")
         self.assertTrue(review["text"].startswith("1 test"))
 
+    def test_print_range_route(self):
+        page = self.call("sed", "-n", "1,2p;2,3p", "sample")
+        self.assertEqual(page["deduplicated"], 1)
+        self.assertEqual(page["text"], self.call("slice", "sample", "1:3")["text"])
+        self.assertNotIn("receipt", page)
+        for bad in ("1,2p;w file", "1,2p;q", "1:3", "0,2p"):
+            self.call("sed", "-n", bad, "sample", fail=True)
+        self.call("sed", "-i", "1,2p", "sample", fail=True)
+        self.assertFalse((self.root/"file").exists())
+
     def test_shared_budget(self):
         self.file.write_text("test\n"*500)
         args = ["slice", "sample", "1,250p;201,500p", "--batch-size", "4"]

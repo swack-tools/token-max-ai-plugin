@@ -1,6 +1,6 @@
 {
   "name": "token-max",
-  "version": "0.7.17",
+  "version": "0.7.18",
   "description": "Audit token use, narrow searches with Token Focus, coordinate reviews with PR Kit, and optionally track output savings on macOS.",
   "author": {
     "name": "swackhamer"

@@ -111,6 +111,7 @@ def emit_page(result):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.epilog = "tm-focus sed -n '1,20p;15,40p' FILE prints a merged JSON slice."
     sub = parser.add_subparsers(dest="op", required=True)
     sub.add_parser("status")
     s = sub.add_parser("search")
@@ -177,7 +178,15 @@ def main():
     follow.add_argument("cell_id")
     follow.add_argument("--budget-ms", type=int, default=340000)
     follow.add_argument("--limit-ms", type=int, help="Remaining authorization or host cap")
-    a = parser.parse_args()
+    # Route literal print ranges through the same planner without invoking a shell.
+    argv = sys.argv[1:]
+    if argv[:1] == ["sed"]:
+        import re
+        if (len(argv) < 4 or argv[1] != "-n" or argv[3].startswith("-")
+                or not re.fullmatch(r"[0-9]+,[0-9]+p(?:;[0-9]+,[0-9]+p){0,15}", argv[2])):
+            parser.error("Use tm-focus sed -n '1,20p;15,40p' FILE [slice options].")
+        argv = ["slice", argv[3], argv[2], *argv[4:]]
+    a = parser.parse_args(argv)
     if a.op == "slice":
         import re
         if a.batch_size:

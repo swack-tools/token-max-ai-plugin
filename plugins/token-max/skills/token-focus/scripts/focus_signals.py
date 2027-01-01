@@ -5,7 +5,7 @@ import hashlib
 def _expire_reset(state, now):
     # Preserve the reminder identity and cumulative usage across idle periods.
     if "reset_at" in state and now - state["reset_at"] >= 3600:
-        for key in ("reset_at", "after", "before"):
+        for key in ("reset_at", "after", "before", "reset_images"):
             state.pop(key, None)
 
 
@@ -69,6 +69,7 @@ def compacted(state, t, payload):
                 if isinstance(parts, list):
                     images += sum(isinstance(x, dict) and x.get("type") in ("input_image", "image")
                                   for x in parts)
+    state["reset_images"] = images
     _add(state, t, resets=1, retained_images=images, media_resets=int(images > 0))
     latest = payload.get("latest_token_usage_record")
     if unique and isinstance(latest, dict) and latest.get("response_id") == rid:
@@ -198,8 +199,11 @@ def request(state, t, fresh, context):
     if state.get("after", 0):
         _add(state, t, recovery_input=fresh)
         if state["after"] == 2:
+            # Join media and cache evidence only within the same reset.
+            cold = fresh >= 20000 and fresh * 2 >= context
             _add(state, t, first_context=context, first_fresh=fresh, measured_first=1,
-                 cold=int(fresh >= 20000 and fresh * 2 >= context))
+                 cold=int(cold), cold_fresh=fresh if cold else 0,
+                 cold_media=int(cold and bool(state.get("reset_images"))))
             state["last_retained"] = [t, context]
     row[3] += 1
     if state.get("after", 0):
@@ -638,7 +642,7 @@ def read_evidence(state, output):
 def pressure(state, now, limit=None):
     """Report only observed input. Never infer a provider charge or change settings."""
     expire(state, now)
-    keys = ("retained_images", "media_resets", "intact_siblings", "read_uncertain", "read_pages", "slice_complete", "compact_complete",
+    keys = ("cold_fresh", "cold_media", "retained_images", "media_resets", "intact_siblings", "read_uncertain", "read_pages", "slice_complete", "compact_complete",
             "high_requests", "high_fresh", "high_recovery", "measured_requests", "fresh_input", "recovery_input", "cold", "first_context",
             "first_fresh", "measured_first", "images", "large_images", "duplicate_images")
     totals = {k: sum(row.get(k, 0) for row in state["detail"].values()) for k in keys}
@@ -656,7 +660,9 @@ def pressure(state, now, limit=None):
     if totals["recovery_input"] * 10 > totals["fresh_input"] * 3:
         alerts.append("High recovery share")
     if totals["cold"] >= 2:
-        alerts.append("Repeated low cache hits")
+        alerts.append(f'Repeated low cache hits. {totals["cold_fresh"]:,} uncached first-request '
+                      f'tokens across {totals["cold"]} cold resets ({totals["cold_media"]} with images). '
+                      'Checkpoint once when safe. Verify handoff and authorization before changing threads.')
     if totals["read_uncertain"]:
         alerts.append(f'{totals["read_uncertain"]} uncertain read pages. Retry fresh before reuse.')
     if totals["high_requests"]:

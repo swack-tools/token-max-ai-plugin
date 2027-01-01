@@ -10,6 +10,17 @@ import focus_signals as fs
 
 
 class PressureTests(unittest.TestCase):
+    def test_media_and_cache_join(self):
+        state = {}
+        for t, images, fresh in [(100, True, 20000), (200, True, 100), (300, False, 30000)]:
+            parts = [{"type": "input_image"}] if images else []
+            fs.compacted(state, t, dict(replacement_history=[dict(content=parts)]))
+            fs.request(state, t+1, fresh, 40000)
+            fs.request(state, t+2, 40000, 50000)
+        row = fs.pressure(state, 305)
+        self.assertEqual((row["cold_media"], row["cold"], row["cold_fresh"]), (1, 2, 50000))
+        self.assertEqual(fs.pressure(state, 5000)["cold_fresh"], 0)
+
     def test_cold_and_expiry(self):
         state = {}
         for t in (100, 200, 300):
