@@ -49,7 +49,9 @@ class Assisted(unittest.TestCase):
         self.assertNotIn("compact", gap)
         first = self.call(*args, "--page-bytes", "140")
         self.assertIsNotNone(first["next"])
-        self.call(*args[:-1], "--cursor", first["next"], fail=True)
+        self.assertTrue(self.call(*args[:-1])["compact"])
+        self.assertTrue(self.call(*args[:-1], "--numbered")["text"].startswith("1 "))
+        self.call(*args[:-1], "--numbered", "--cursor", first["next"], fail=True)
         rest = self.call(*args, "--cursor", first["next"])
         self.assertEqual(first["text"] + rest["text"], source)
 

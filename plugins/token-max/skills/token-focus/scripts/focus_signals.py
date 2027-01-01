@@ -173,6 +173,10 @@ def request(state, t, fresh, context):
     row = bucket(state, t)
     state["current"] = [t, context]
     _add(state, t, fresh_input=fresh, measured_requests=1)
+    # Count individual spikes even when many small calls dilute the mean.
+    if fresh >= 20000:
+        _add(state, t, high_requests=1, high_fresh=fresh,
+             high_recovery=int(bool(state.get("after", 0))))
     if state.get("after", 0):
         _add(state, t, recovery_input=fresh)
         if state["after"] == 2:
@@ -579,7 +583,7 @@ def read_evidence(state, output):
 def pressure(state, now, limit=None):
     """Report only observed input. Never infer a provider charge or change settings."""
     expire(state, now)
-    keys = ("measured_requests", "fresh_input", "recovery_input", "cold", "first_context",
+    keys = ("high_requests", "high_fresh", "high_recovery", "measured_requests", "fresh_input", "recovery_input", "cold", "first_context",
             "first_fresh", "measured_first", "images", "large_images", "duplicate_images")
     totals = {k: sum(row.get(k, 0) for row in state["detail"].values()) for k in keys}
     recent = sum(0 <= now-t < 1800 for t in state.get("resets", {}).values())
@@ -595,6 +599,9 @@ def pressure(state, now, limit=None):
         alerts.append("High recovery share")
     if totals["cold"] >= 2:
         alerts.append("Repeated low cache hits")
+    if totals["high_requests"]:
+        alerts.append("High uncached input: {high_requests} requests at 20k+ "
+                      "({high_recovery} recovery, {high_fresh:,} fresh tokens total)".format(**totals))
     if totals["duplicate_images"] or totals["large_images"]:
         alerts.append("Check image evidence")
     return dict(**totals, recent=recent, retained=retained, alerts=alerts)

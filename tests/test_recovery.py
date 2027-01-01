@@ -88,6 +88,20 @@ class Reads(unittest.TestCase):
         self.assertEqual(self.call("resume", "task", *self.rev, "--compact")["sources"]["files"][0]["state"], "unavailable")
         self.assertIn("saved_scope", self.call("resume", "task", "--compact")["sources"])
 
+    def test_lean_round_trip(self):
+        fields = dict.fromkeys(focus_work.FIELDS, "Keep the independent review and all tests. " * 5)
+        fields["next"] += "Check failures"
+        self.note = json.dumps(fields)
+        self.call("checkpoint", "task", *self.rev, "--file", self.source)
+        self.source.unlink()
+        note = self.call("resume", "task", *self.rev, "--lean")
+        self.assertEqual(note["sources"]["files"][0]["state"], "unavailable")
+        self.assertEqual(note["gates"], {"same_as": "goal"})
+        for key, value in fields.items():
+            item = note[key]
+            self.assertEqual(value, item if isinstance(item, str) else note[item["same_as"]])
+        self.assertEqual(self.call("resume", "task", *self.rev)["gates"], fields["gates"])
+
     def test_pending_summary(self):
         self.page(*self.ctx)
         self.call("checkpoint", "task", *self.rev, "--file", self.source)
