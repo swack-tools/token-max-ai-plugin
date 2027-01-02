@@ -580,19 +580,23 @@ def read_evidence(state, output):
     for line in output.split("\n"):
         if not line.startswith('{"assisted_read":1,'):
             continue
+        reason = "read_malformed"
         try:
             if len(line) > 32768:
                 raise ValueError
             page = json.loads(line)
             if "stamp" in page:
+                reason = "read_damaged"
                 stamp = page.pop("stamp")
                 body = json.dumps(page, ensure_ascii=False, separators=(",", ":"))
                 expected = hashlib.sha256(body.encode()).hexdigest()[:16]
-                if (page.get("slice") is not True or stamp != expected
+                if (stamp != expected
                         or line != body[:-1] + ',"stamp":"' + expected + '"}'):
                     raise ValueError
             elif warned:
+                reason = "read_unsealed"
                 raise ValueError
+            reason = "read_invalid"
             lo, hi = page["start"], page["through"]
             spans = page.get("reused", [])
             if not (isinstance(page["text"], str) and isinstance(spans, list)
@@ -627,12 +631,15 @@ def read_evidence(state, output):
             elif page["text"].count("\n") != count-used:
                 raise ValueError
         except (ValueError, KeyError, TypeError, RecursionError):
+            state[reason] = state.get(reason, 0) + 1
             state["read_uncertain"] = state.get("read_uncertain", 0) + 1
             continue
         if page.get("compact"):
             state["compact_complete"] = state.get("compact_complete", 0) + 1
         if warned:
             state["intact_siblings"] = state.get("intact_siblings", 0) + 1
+        if page.get("numeric") is True and page.get("slice") is True:
+            state["numeric_complete"] = state.get("numeric_complete", 0) + 1
         if page.get("slice"):
             state["slice_complete"] = state.get("slice_complete", 0) + 1
         for key, value in (("read_pages", 1), ("read_overlap", repeat),
@@ -642,7 +649,8 @@ def read_evidence(state, output):
 def pressure(state, now, limit=None):
     """Report only observed input. Never infer a provider charge or change settings."""
     expire(state, now)
-    keys = ("cold_fresh", "cold_media", "retained_images", "media_resets", "intact_siblings", "read_uncertain", "read_pages", "slice_complete", "compact_complete",
+    keys = ("numeric_complete", "read_malformed", "read_damaged", "read_unsealed", "read_invalid",
+            "truncated_repeated", "cold_fresh", "cold_media", "retained_images", "media_resets", "intact_siblings", "read_uncertain", "read_pages", "slice_complete", "compact_complete",
             "high_requests", "high_fresh", "high_recovery", "measured_requests", "fresh_input", "recovery_input", "cold", "first_context",
             "first_fresh", "measured_first", "images", "large_images", "duplicate_images")
     totals = {k: sum(row.get(k, 0) for row in state["detail"].values()) for k in keys}
@@ -664,7 +672,12 @@ def pressure(state, now, limit=None):
                       f'tokens across {totals["cold"]} cold resets ({totals["cold_media"]} with images). '
                       'Checkpoint once when safe. Verify handoff and authorization before changing threads.')
     if totals["read_uncertain"]:
-        alerts.append(f'{totals["read_uncertain"]} uncertain read pages. Retry fresh before reuse.')
+        alerts.append("{read_uncertain} uncertain pages ({read_malformed} malformed, {read_damaged} "
+                      "checksum failures, {read_unsealed} unsealed, {read_invalid} invalid). "
+                      "Retry separately with --full --page-bytes 1200.".format(**totals))
+    if totals["truncated_repeated"] >= 10000:
+        alerts.append("Repeated clipped output. Use report --auto for stable nonsensitive reports. "
+                      "Inspect raw failures and complete evidence for reviews.")
     if totals["high_requests"]:
         alerts.append("High uncached input: {high_requests} requests at 20k+ "
                       "({high_recovery} recovery, {high_fresh:,} fresh tokens total)".format(**totals))

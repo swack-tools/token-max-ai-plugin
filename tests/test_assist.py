@@ -48,6 +48,7 @@ class Assisted(unittest.TestCase):
 
     def test_print_range_route(self):
         page = self.call("sed", "-n", "1,2p;2,3p", "sample")
+        self.assertTrue(page["numeric"])
         self.assertEqual(page["deduplicated"], 1)
         self.assertEqual(page["text"], self.call("slice", "sample", "1:3")["text"])
         self.assertNotIn("receipt", page)
@@ -60,7 +61,7 @@ class Assisted(unittest.TestCase):
         self.file.write_text("test\n"*500)
         args = ["slice", "sample", "1,250p;201,500p", "--batch-size", "4"]
         first = self.call(*args)
-        self.assertLessEqual(len(first["text"].encode()), 650)
+        self.assertLessEqual(len(first["text"].encode()), 450)
         self.assertTrue(first["next"])
         second = self.call(*args, "--cursor", first["next"])
         self.assertEqual(second["start"], first["through"]+1)
@@ -81,6 +82,21 @@ class Assisted(unittest.TestCase):
         fs.output(state, 202, raw)
         stats = fs.pressure(state, 205)
         self.assertEqual((stats["read_uncertain"], stats["read_pages"], stats["intact_siblings"]), (2, 2, 1))
+
+    def test_numeric_delivery_and_clipped_repeats(self):
+        sys.path.insert(0, str(CLI.parent))
+        self.addCleanup(sys.path.pop, 0)
+        import focus_signals as fs
+        page = self.call("sed", "-n", "1,3p", "sample")
+        raw = json.dumps(page, ensure_ascii=False, separators=(",", ":"))
+        state = {}
+        rows = "\n".join(str(i)+"x"*100 for i in range(110))
+        fs.output(state, 201, rows)
+        fs.output(state, 202, "Warning: truncated output\n"+rows+"\n"+raw+"\n"+raw[:-4])
+        stats = fs.pressure(state, 203)
+        self.assertEqual((stats["numeric_complete"], stats["read_malformed"]), (1, 1))
+        self.assertTrue(any("report --auto" in a for a in stats["alerts"]))
+        self.assertEqual(fs.pressure(state, 5000)["numeric_complete"], 0)
 
     def test_retained_media(self):
         sys.path.insert(0, str(CLI.parent))
@@ -115,9 +131,13 @@ class Assisted(unittest.TestCase):
         fs.output(state, 201, quoted)
         self.assertEqual(fs.recovery(state, 201)["truncated"], 0)
         fs.output(state, 202, "Warning: truncated output\n"+raw)
+        legacy = dict(page)
+        del legacy["stamp"]
+        fs.output(state, 202, "Warning: truncated output\n"+encode(legacy))
         fs.output(state, 203, encode(self.call("slice", "sample", "1:3", "7:8")))
         stats = fs.pressure(state, 205)
-        self.assertEqual((stats["read_uncertain"], stats["read_pages"], stats["slice_complete"]), (2, 2, 1))
+        self.assertEqual((stats["read_uncertain"], stats["read_pages"], stats["slice_complete"]), (3, 2, 1))
+        self.assertEqual((stats["read_damaged"], stats["read_unsealed"]), (2, 1))
         self.assertTrue(stats["alerts"])
         retry = self.call("lines", "sample", "1", "30", "retry", "--full", "--page-bytes", "1800")
         self.assertEqual(retry["through"], 30)

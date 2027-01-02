@@ -602,13 +602,16 @@ def assisted(args, root):
                 if overlap and not result["next"] and not args.ack:
                     result["hint"] = ("Bundle ranges with --also. After inspection in this context: --ack="
                                       + token)
-                # Store a fingerprint only. The caller supplies the retained bytes.
-                tokens[token]["page"] = digest(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode())
             elif overlap and not quick and not args.context and not args.full and args.reviewer == "work":
                 result["hint"] = "For future overlaps use --context TURN-RESET from the first read."
         if quick:
             result["slice"] = True
-            # Detect accidental transport damage independently for each sibling.
-            body = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-            result["stamp"] = digest(body.encode())[:16]
+            if getattr(args, "numeric_route", False):
+                result["numeric"] = True
+        # Bind the receipt to the complete wire page, including the checksum.
+        body = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        result["stamp"] = digest(body.encode())[:16]
+        if "receipt" in result:
+            tokens[result["receipt"]]["page"] = digest(
+                json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode())
         yield text, result
