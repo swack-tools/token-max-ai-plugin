@@ -136,9 +136,9 @@ def main():
     quick.add_argument("spans", nargs="+", metavar="START:END")
     quick.add_argument("--cursor")
     budget = quick.add_mutually_exclusive_group()
-    budget.add_argument("--page-bytes", type=int, default=2600)
+    budget.add_argument("--page-bytes", type=int, default=1800)
     budget.add_argument("--batch-size", type=int, choices=range(1, 9),
-                        help="Divide 2600 text bytes among simultaneous reads")
+                        help="Divide 1800 text bytes among simultaneous reads")
     quick.add_argument("--full", action="store_true")
     focus_recovery.options(quick)
     quick.set_defaults(match=None, radius=12, compact=True, context=None, ack=None,
@@ -187,10 +187,11 @@ def main():
             parser.error("Use tm-focus sed -n '1,20p;15,40p' FILE [slice options].")
         argv = ["slice", argv[3], argv[2], *argv[4:]]
     a = parser.parse_args(argv)
+    a.numeric_route = sys.argv[1:2] == ["sed"]
     if a.op == "slice":
         import re
         if a.batch_size:
-            a.page_bytes = 2600 // a.batch_size
+            a.page_bytes = 1800 // a.batch_size
         # Accept only literal numeric print ranges. Never evaluate a program.
         if len(a.spans) == 1 and re.fullmatch(r"[0-9]+,[0-9]+p(?:;[0-9]+,[0-9]+p){0,15}", a.spans[0]):
             a.spans = [part[:-1].replace(",", ":") for part in a.spans[0].split(";")]
